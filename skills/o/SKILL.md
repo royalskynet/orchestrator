@@ -25,6 +25,7 @@ description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行�
 | 觸發詞 | `DCQ_ORDER` | 順序 |
 |---|---|---|
 | 派o／派工 | `default` | 免費 → 懲罰 → 兜底 → 冷宮 → 訂閱（API 預設關） |
+| Devin | `devin` | SWE-2.1 High (Free only), then the `of` pool |
 | 派of | `free` | 只用免費的層，全敗就失敗 |
 | 派os | `sub` | 訂閱先，用盡回免費，API 墊底 |
 
@@ -38,7 +39,7 @@ description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行�
 ## Cheat sheet
 
 ```text
-DCQ_ORDER=<default|free|sub> dcq plan <task.md>...            # 印難度（預設 mid；DCQ_TRIAGE=1 才由 Laya 判）與會走的層，不入列
+DCQ_ORDER=<default|free|sub|devin> dcq plan <task.md>...            # 印難度（預設 mid；DCQ_TRIAGE=1 才由 Laya 判）與會走的層，不入列
 DCQ_ORDER=<序> dcq add <task.md 絕對路徑> <cwd> <easy|mid|hard> # 難度照 plan；印 job id，全部收起來
 dcq start [-j N=4]                                             # 從 agent session 用這個（tmux 背景，上限 8）
 dcq wait <id>... [--timeout S]                                 # Bash run_in_background 跑；rc 0 全過／1 有失敗／124 逾時／3 沒 runner

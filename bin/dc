@@ -71,6 +71,7 @@ tier() {
     claude/*) echo sub ;;
     # ChatGPT 訂閱額度；codex-exec 沿用 Codex CLI 登入設定。
     codex/*) echo sub ;;
+    devin/swe-2-1-high) echo free ;; # devin-exec verifies current pricing before inference
     */*) echo metered ;;
     *) if is_free "$1"; then echo free; else echo metered; fi ;;
   esac
@@ -234,7 +235,7 @@ fi ;; esac
 # 燒 5 分鐘還看不出是卡死還是在想，故派工前先唸一次合併後的 config 並出聲。
 # 只 WARN 不擋：這是使用者的 config，dc 無權改。
 # claude/*／codex/* 不經 opencode，沒有 chunkTimeout 可設
-case "$m" in claude/*|codex/*) DC_NO_TIMEOUT_WARN=1 ;; esac
+case "$m" in claude/*|codex/*|devin/*) DC_NO_TIMEOUT_WARN=1 ;; esac
 if [ "${DC_NO_TIMEOUT_WARN:-0}" != 1 ] && command -v jq >/dev/null; then
   case "$m" in */*) prov="${m%%/*}" ;; *) prov="opencode" ;; esac
   ct="$(opencode debug config 2>/dev/null | jq -r --arg p "$prov" '.provider[$p].options.chunkTimeout // empty' 2>/dev/null)"
@@ -367,14 +368,14 @@ case "${DC_OC_V2:-}" in 0) oc_v2=0 ;; 1) oc_v2=1 ;; *) if opencode run --help 2>
 # OPENCODE_CONFIG_CONTENT 在 v2.1.2 --standalone 仍生效（10-25 M2 實測 instructions 有讀到）。
 if [ "$oc_v2" = 0 ]; then ocflags=(--pure --log-level ERROR --dir "$d"); else ocflags=(--standalone --log-level error); fi
 # claude/*／codex/* 改叫同目錄的執行外殼（同組參數，opencode 專屬旗標忽略）
-case "$m" in claude/*) ocrun=("$(dirname "$(readlink -f "$0")")/claude-exec") ;; codex/*) ocrun=("$(dirname "$(readlink -f "$0")")/codex-exec") ;; *) ocrun=(opencode run) ;; esac   # oc-stdin-ok：實際執行在下方 exec 區塊（"$@" </dev/null）
+case "$m" in devin/*) ocrun=("$OCBIN/devin-exec") ;; claude/*) ocrun=("$(dirname "$(readlink -f "$0")")/claude-exec") ;; codex/*) ocrun=("$(dirname "$(readlink -f "$0")")/codex-exec") ;; *) ocrun=(opencode run) ;; esac   # oc-stdin-ok：實際執行在下方 exec 區塊（"$@" </dev/null）
 # 鐵則（2026-10-26 使用者定）：opencode free 層（Zen 無斜線／opencode/*、opencode-go/*-free）只准經 opencode CLI 呼叫，
 # 禁止 API 直打（Zen 免費閘認 opencode 客戶端，直打會被判濫用鎖 IP）。以後誰改執行器都要先過這道閘；test/oc_cli_only_test.sh 守。
 case "$m" in */*) case "$m" in opencode/*|opencode-go/*-free) ocfree=1 ;; *) ocfree=0 ;; esac ;; *) ocfree=1 ;; esac
 [ "$ocfree" = 1 ] && [ "${ocrun[*]}" != "opencode run" ] && { echo "dc: 中止——opencode free 模型只准經 opencode CLI 呼叫（${m}），禁止 API" >&2; exit 2; }
 # 第三方模型的執行人禁讀對話紀錄與憑證（fixindex 11507：換 HOME／opencode permission 都擋不住 shell 絕對路徑）。
 # claude-exec 要寫自己的 transcript，不套；codex-exec 套（codex 自身沙箱關掉，見 bin/codex-exec）；.local/share/opencode 是 --standalone 必讀，不擋。DC_SANDBOX=0 關。
-sbx=(); case "$m" in codex/*) sbx_codex=1 ;; *) sbx_codex=0 ;; esac
+sbx=(); case "$m" in codex/*|devin/*) sbx_codex=1 ;; *) sbx_codex=0 ;; esac
 if { [ "${ocrun[*]}" = "opencode run" ] || [ "$sbx_codex" = 1 ]; } && [ "${DC_SANDBOX:-1}" != 0 ] && command -v sandbox-exec >/dev/null; then
   _r="$(cd "$HOME" && pwd -P)"
   # opencode.json 的 {file:~/.creds/kv/X.txt} 是 opencode 自己啟動要讀的 provider key，逐檔放行（只限 kv/ 下、只讀）；

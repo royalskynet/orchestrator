@@ -20,6 +20,10 @@ git clone https://github.com/royalskynet/orchestrator && cd orchestrator && ./in
 
 需求：macOS 或 Linux（Linux 下 `oc-probe` 的 launchd 排程不能用，模型名單要手動維護）、[opencode](https://opencode.ai) CLI；選配 [OmniRoute](https://github.com/cheaper-inference/OmniRoute) 接其他供應商。`install.sh` 只做使用者層級安裝：把 `dc`／`dcq`／`zen-gate` 連到 `~/.local/bin`、把 skill 連到 `~/.claude/skills/o`。
 
+## Devin
+
+Use `DCQ_ORDER=devin dcq plan` and `DCQ_ORDER=devin dcq add` to prefer local Devin SWE-2.1 High. Sign in to Devin CLI first. If the exact model is missing or its price cannot be confirmed as Free, the queue uses the same free pool as `of`.
+
 ## English
 
 **Orchestrator** dispatches work orders to whatever LLMs you already have access to, and picks among them by measured performance. One task file goes in; the work comes back only when a machine check says it is done.

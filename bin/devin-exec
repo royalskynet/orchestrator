@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+devin_bin="${DEVIN_BIN:-devin}"
+model=swe-2-1-high
+
+is_free() {
+  local listing
+  listing="$(NO_COLOR=1 timeout 15 "$devin_bin" models </dev/null 2>/dev/null)" || return 1
+  grep -Eq '^[[:blank:]]*swe-2-1-high[[:blank:]]+SWE-2[.]1 High[[:blank:]]+\[[^]]+, Free\][[:space:]]*$' <<<"$listing"
+}
+
+if [ "${1:-}" = --check ]; then
+  is_free
+  exit $?
+fi
+
+message="" task="" selected=""
+case "${1:-}" in -*) ;; ?*) message="$1"; shift ;; esac
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -f|--file|-m|--model|--agent|--title|--dir|--log-level)
+      [ "$#" -ge 2 ] || exit 2
+      case "$1" in -f|--file) task="$2" ;; -m|--model) selected="$2" ;; esac
+      shift 2 ;;
+    --model=*) selected="${1#--model=}"; shift ;;
+    *) shift ;;
+  esac
+done
+[ "$selected" = "devin/$model" ] && [ -r "$task" ] || exit 2
+is_free || { echo "devin-exec: SWE-2.1 High is not confirmed free" >&2; exit 1; }
+
+rules="$(dirname "$(dirname "$(readlink -f "$0")")")/executor-rules.md"
+if command -v cygpath >/dev/null; then
+  task="$(cygpath -am "$task")"
+fi
+prompt="$(cat "$rules")
+
+$message
+
+Task file: $task. Read it before making changes."
+echo "> build · devin/$model"
+exec "$devin_bin" --process-model in-process --permission-mode accept-edits --model "$model" --print "$prompt" </dev/null
