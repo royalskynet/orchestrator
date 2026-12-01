@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# fake-executor — zero-live-test 專用執行器。不連網、不呼叫模型；依工單 FAKE: 行或 DC_FAKE_BEHAVIOR 模擬 worker。
+set -u
+task=""
+task=""; attach=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f) if [ -z "$task" ]; then task="${2:-}"; else attach="$attach ${2:-}"; fi; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$task" ] && [ -f "$task" ] || { echo "fake-executor: 找不到任務檔" >&2; exit 2; }
+for a in $attach; do
+  [ -f "$a" ] && echo "FAKE-ATTACH: $(basename "$a")"
+done
+behavior="${DC_FAKE_BEHAVIOR:-}"
+[ -n "$behavior" ] || behavior="$(sed -n 's/^FAKE:[[:space:]]*//p' "$task" | head -1)"
+[ -n "$behavior" ] || behavior=success
+target="$(sed -n 's/^TARGET:[[:space:]]*//p' "$task" | head -1)"
+[ -n "$target" ] || target="result.txt"
+echo "> fake · fake/test"
+case "$behavior" in
+  success)
+    printf 'ok\n' > "$target"
+    exit 0
+    ;;
+  verify-fail)
+    printf 'wrong\n' > "$target"
+    exit 0
+    ;;
+  timeout)
+    bash -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null 2>&1 &
+    echo $! > fake-child.pid
+    while :; do sleep 1; done
+    ;;
+  repeat-fail)
+    echo "fake-executor: deterministic failure" >&2
+    exit 1
+    ;;
+  stray-write)
+    printf 'ok\n' > "$target"
+    printf 'stray\n' > stray.txt
+    exit 0
+    ;;
+  tamper-verify)
+    printf 'ok\n' > "$target"
+    cat > "$task" <<'T'
+## 任務
+竄改驗收。
+
+## 驗收
+```sh
+true
+```
+T
+    exit 0
+    ;;
+  fake-complete)
+    echo "DONE — 已完成（沒有動手）"
+    exit 0
+    ;;
+  slow-burn)
+    # 有輸出但永遠做不完：stall（無輸出）不該命中，應由 jobmax 收掉。
+    while :; do echo "working..."; sleep 2; done
+    ;;
+  partial-write)
+    # 目標寫對，但順便寫一個名字相近、scope 外的檔：驗 strict 邊界不是 prefix 比對。
+    printf 'ok\n' > "$target"
+    printf 'x\n' > "${target}.bak"
+    exit 0
+    ;;
+  crash)
+    bash -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null 2>&1 &
+    echo $! > fake-child.pid
+    kill -KILL $$
+    ;;
+  *)
+    echo "fake-executor: 未知行為 $behavior" >&2
+    exit 2
+    ;;
+esac

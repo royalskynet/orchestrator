@@ -57,6 +57,7 @@ sleep 300 & live=$!
 echo "$live" > "$DCQ_HOME/.runner.pid"
 : > "$TMUX_TRACE"
 "$REPO/bin/dcq" add "$T/c.md" "$T/wd" >"$T/out_c" 2>"$T/err_c"
+chk "(c) add 真的有回 job id（防空跑虛過）" "$(grep -c . "$T/out_c")" "1"
 chk "活 pid 不呼叫 tmux" "$(grep -c 'tmux' "$TMUX_TRACE" 2>/dev/null)" "0"
 kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 

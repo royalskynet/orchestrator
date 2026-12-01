@@ -49,6 +49,7 @@ chk "沒留下 worktree" "$(git -C "$T/repo" worktree list | wc -l | tr -d ' ')"
 
 # (c) 沒帶旗標照舊走 worktree 模式
 idb="$("$REPO/bin/dcq" add "$T/b.md" "$T/repo" 2>/dev/null)"
+chk "沒帶旗標的 job 檔存在" "$([ -f "$DCQ_HOME/pending/$idb.job" ] && echo yes)" "yes"
 chk "沒帶旗標的 job 檔沒有 NOWT" "$(grep -c '^NOWT=' "$DCQ_HOME/pending/$idb.job")" "0"
 : > "$TRACE"
 DCQ_MODELS="m1" "$REPO/bin/dcq" run -j 2 >"$T/run2.out" 2>&1
@@ -56,6 +57,7 @@ chk "沒帶旗標走 worktree 模式" "$(grep -c 'worktree 模式' "$T/run2.out"
 
 # (d) dcq status 的 sed 修好：stderr 沒有 unescaped newline
 "$REPO/bin/dcq" status "$ida" >"$T/st.out" 2>"$T/st.err"
+chk "status 真的有輸出（防空跑虛過）" "$([ -s "$T/st.out" ] && echo yes)" "yes"
 chk "status stderr 沒有 sed 錯" "$(grep -c 'unescaped newline' "$T/st.err")" "0"
 
 [ "$fail" = 0 ] || { echo "--- run1.out ---"; cat "$T/run1.out"; echo "--- run2.out ---"; cat "$T/run2.out"; echo "--- st.err ---"; cat "$T/st.err"; }

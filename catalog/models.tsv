@@ -89,13 +89,11 @@ free	opencode-run	openrouter/nvidia/nemotron-3-ultra-550b-a55b:free	ok	curl 200 
 free	opencode-run	openrouter/nvidia/nemotron-3.5-super-vl:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（主帳號）；有視覺；11-23 加	openrouter/nvidia/nemotron-3.5-super-vl:free	any
 free	opencode-run	openrouter/nvidia/nemotron-3.5-lightning:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（主帳號）；11-23 加	openrouter/nvidia/nemotron-3.5-lightning:free	any
 free	opencode-run	openrouter/google/gemma-4-31b-it:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（主帳號）；11-23 加	openrouter/google/gemma-4-31b-it:free	any
-free	opencode-run	openrouter/inclusionai/ling-3.2-flash:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（主帳號）；11-23 加	openrouter/inclusionai/ling-3.2-flash:free	any
 free	opencode-run	openrouter/baidu/ernie-5.5-flash-preview:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（主帳號）；11-23 加	openrouter/baidu/ernie-5.5-flash-preview:free	any
 free	opencode-run	openrouter2/nvidia/nemotron-3-ultra-550b-a55b:free	ok	curl 200 pong（11-23）	自有 freerouter key（第二帳號，獨立每日 1000 次 :free）；freepool-guard 驗價（alias openrouter）；派oo 成員；11-23 加	openrouter2/nvidia/nemotron-3-ultra-550b-a55b:free	any
 free	opencode-run	openrouter2/nvidia/nemotron-3.5-super-vl:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（第二帳號）；有視覺；11-23 加	openrouter2/nvidia/nemotron-3.5-super-vl:free	any
 free	opencode-run	openrouter2/nvidia/nemotron-3.5-lightning:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（第二帳號）；11-23 加	openrouter2/nvidia/nemotron-3.5-lightning:free	any
 free	opencode-run	openrouter2/google/gemma-4-31b-it:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（第二帳號）；11-23 加	openrouter2/google/gemma-4-31b-it:free	any
-free	opencode-run	openrouter2/inclusionai/ling-3.2-flash:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（第二帳號）；11-23 加	openrouter2/inclusionai/ling-3.2-flash:free	any
 free	opencode-run	openrouter2/baidu/ernie-5.5-flash-preview:free	unverified	OR /models 11-23（tools、pricing 0）	自有 freerouter key（第二帳號）；11-23 加	openrouter2/baidu/ernie-5.5-flash-preview:free	any
 free	opencode-run	agnes/agnes-3.0-flash	ok	curl 200（11-23）	Agnes 免費 API 直連（apihub.agnes-ai.com，永久免費無需信用卡；額度未公開，不進鏈中段 fix 10235）；原經 omniroute 派（10-26 退役）改直連；11-23 加	agnes/agnes-3.0-flash	any
 free	opencode-run	agnes/agnes-2.5-flash	ok	curl 200（11-23）	Agnes 免費 API 直連；11-23 加	agnes/agnes-2.5-flash	any

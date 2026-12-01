@@ -53,6 +53,7 @@ seed() { : > "$G"; local i; for i in $(seq 12); do printf '%s\tm1\t1\t0\texit\t3
 # 1) AUTO=1：假 dc 跑 8s 不改檔、建議上限 4s → m1 記 slow 被殺、換 m2 過關
 seed; mk sl1 "$T/w1"
 DCQ_MODELS="m1 m2" DCQ_ATTEMPT_AUTO=1 DCQ_ALLOWED_FAILS=1 dcq run -j 1 >"$T/a1.out" 2>&1
+chk "AUTO=1 m1 真的有被派（防空跑虛過）" "$(grep -c '^IN sl1 m1' "$TRACE")" "1"
 chk "AUTO=1 m1 沒跑完 8s 就被殺" "$(grep -c '^OUT sl1 m1' "$TRACE")" "0"
 chk "AUTO=1 換 m2" "$(grep -c '^IN sl1 m2' "$TRACE")" "1"
 chk "工單過關" "$(ls -1 "$DCQ_HOME/done" | grep -c sl1)" "1"

@@ -69,9 +69,15 @@ chk 'ALLOW-SKIP 不判' "$rc" 0
 chk 'ALLOW-SKIP 有略過說明' "$(grep -c 'ALLOW-SKIP' "$T/o")" 1
 reset_case
 printf '# dirty\n' >> "$T/r/test/x_test.sh"
+pre; touch "$T/r/done"
+judge
+chk '跑前髒測試沒動不算' "$rc" 0
+# worker 在跑前髒的測試裡加 skip：內容變了就不再豁免（codex 驗屍 P1-3）
+reset_case
+printf '# dirty\n' >> "$T/r/test/x_test.sh"
 pre; touch "$T/r/done"; "$T/bin/opencode" "$T/r"
 judge
-chk '跑前髒測試不算' "$rc" 0
+chk '跑前髒測試被加 skip 照判' "$rc" 6
 reset_case; pre; touch "$T/r/done"
 printf 'test.skip("x")\n' > "$T/r/test/new.py"
 judge

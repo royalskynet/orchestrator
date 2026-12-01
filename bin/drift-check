@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# drift-check（P2-8）：orchestrator 與 ether-projects/dispatch-router 雙正本漂移 zero-token 檢查。
+# 單向同步（orchestrator→ether-projects）；兩邊都可寫，漂移＝bin/test 內容不一致。
+# 用法：drift-check [--quiet]；漂移時 exit 1 並印差異檔案清單。設計給 cron／背景腳本，異常才通知。
+set -u
+A="/Users/you/dev/orchestrator"
+B="/Users/you/dev/ether-projects/dispatch-router"
+[ -d "$A" ] || { echo "drift-check: $A 不存在" >&2; exit 2; }
+if [ ! -d "$B" ]; then echo "drift-check: mirror $B 不存在（未同步或已搬遷）" >&2; exit 1; fi
+diffs=""
+for f in $(cd "$A" && ls bin/* test/*.sh 2>/dev/null); do
+  [ -f "$A/$f" ] || continue
+  if [ ! -f "$B/$f" ]; then diffs="$diffs missing-in-mirror:$f"
+  elif ! cmp -s "$A/$f" "$B/$f"; then diffs="$diffs differ:$f"; fi
+done
+for f in $(cd "$B" && ls bin/* test/*.sh 2>/dev/null); do
+  [ -f "$A/$f" ] || diffs="$diffs missing-in-orchestrator:$f"
+done
+if [ -n "$diffs" ]; then
+  echo "drift-check: 漂移 detected:$diffs" >&2
+  exit 1
+fi
+[ "${1:-}" = --quiet ] || echo "drift-check: 無漂移"
+exit 0

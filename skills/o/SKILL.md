@@ -1,6 +1,6 @@
 ---
 name: o
-description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行人（dc 單張、dcq 佇列＋多層 fallback），完工由 wo-verify 機械判定。說「派o」「派 o」「派工」時用；「派of」＝只用免費、「派os」＝訂閱優先、「派od」＝只用 DeepSeek flash（Go 訂閱）、「派o <模型名>」＝該模型先派（舊稱派dr／派drf／派drs 同義）。
+description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行人（dc 單張、dcq 佇列＋多層 fallback），完工由 wo-verify 機械判定。說「派o」「派 o」「派工」時用；「派of」＝只用免費、「派os」＝訂閱優先、「派od」＝DeepSeek flash：Zen 免費版先、Go 訂閱版墊底（本機預設）、「派o <模型名>」＝該模型先派（舊稱派dr／派drf／派drs 同義）。
 ---
 
 # Orchestrator（dc／dcq）
@@ -24,9 +24,9 @@ description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行�
 
 | 觸發詞 | `DCQ_ORDER` | 順序 |
 |---|---|---|
-| 派o／派工／派of | `free` | 只用免費的層，全敗就失敗，不升訂閱。這是預設 |
+| 派o／派工／派of | `free` | 只用免費的層，全敗就失敗，不升訂閱。dcq 沒帶環境變數時的順序 |
 | 派os | `sub` | 訂閱先，用盡回免費，API 墊底 |
-| 派od | （不用）| `DCQ_MODELS=opencode-go/deepseek-v4.1-flash dcq add …`：只跑 DeepSeek flash（Go 訂閱），失敗不換層 |
+| 派od | （不用）| `DCQ_MODELS=od dcq add …`：dcq 展開成 `deepseek-v4.1-flash-free`（Zen 免費）→ `opencode-go/deepseek-v4.1-flash`，免費過了就不碰訂閱，全敗不換層。Go 免費模型（`opencode-go/*-free`）不放進 od（2026-11-30 使用者定）。換清單設 `DCQ_OD_CHAIN`。host 的預設派法 |
 
 `default`／`foo`／`oo` 只留內部相容舊工單，不再是公開派法。`DCQ_ORDER` 沒給時預設 `free`。
 
@@ -100,10 +100,10 @@ Index：`dcq run [-j N]`（前景，呼叫端死就跟著死）`dcq rank [easy|m
 
 與 `ds-claude` skill 內文的「預設全部派」「先問使用者」衝突時以本段為準。
 
-- 預設實作執行人＝派of（`DCQ_ORDER=free`，只用免費，全敗即失敗）。要訂閱優先才派os；唯一指定 DeepSeek flash 用派od。API 墊底要 `DCQ_ALLOW_API=1`，只有這個才問使用者。使用者明說派o／派of／派os／派od 才走對應順序。
-- 機械活、多步工單、能寫成一條驗收的改動，由主 session 主動提出派of（不套 5 分鐘門檻，分流以 ds-claude 為準），派前不問、不等答覆。goal state 有 `nightnav.authorized` 的批次交 `/nightnav` 夜裡跑。完工由 wo-verify 機械判定，exit code 說了算。
+- 預設實作執行人＝派od（`DCQ_MODELS=od`，Zen 免費 DeepSeek flash 先、Go 訂閱 DeepSeek flash 墊底，全敗即失敗；2026-11-30 使用者定）。只准免費才派of；要訂閱優先才派os。API 墊底要 `DCQ_ALLOW_API=1`，只有這個才問使用者。使用者明說派o／派of／派os／派od 才走對應順序。
+- 機械活、多步工單、能寫成一條驗收的改動，由主 session 主動提出派od（不套 5 分鐘門檻，分流以 ds-claude 為準），派前不問、不等答覆。goal state 有 `nightnav.authorized` 的批次交 `/nightnav` 夜裡跑。完工由 wo-verify 機械判定，exit code 說了算。
 - ds-run 不再是獨立路線：實作與重試統一走 dcq fallback 階梯；唯讀查詢用 `dcq ask <cwd> <問題>`，跨模型審查用 `dcq review <repo cwd>`，`task/SPEC.md`＋`scope.txt`＋`verify.sh` 契約用 `dcq contract <repo cwd>`。
-- ds-claude 開著時（per-agent 政策，`~/.config/ds-claude/policy.conf`），沒寫 model、Sonnet 級、Haiku 級子代理照 policy 的 `order.<難度>` 改派（目前 easy=of、mid/hard=od），hook `subagent-redirect.sh` 會擋並給 `ds-dispatch.sh` 指令。`Explore`／`o-worker`／`Plan`／`reviewer` 例外，要留 Claude 子代理的在 prompt 加 `ds-keep`。
+- ds-claude 開著時（per-agent 政策，`~/.config/ds-claude/policy.conf`），沒寫 model、Sonnet 級、Haiku 級子代理照 policy 的 `order.<難度>` 改派（目前 easy／mid／hard 都是 od），hook `subagent-redirect.sh` 會擋並給 `ds-dispatch.sh` 指令。`Explore`／`o-worker`／`Plan`／`reviewer` 例外，要留 Claude 子代理的在 prompt 加 `ds-keep`。
 - 含憑證、個資、LCT／CoinW 內容的不送外部 provider，主 session 自己做。codex 只接它專屬的執行位。
 
 ## 查哪裡

@@ -39,14 +39,33 @@ _scope_strict() { _scope_line '[Ww][Rr][Ii][Tt][Ee][Ss]!'; }
 REG_LINE="$(_scope_line '[Rr][Ee][Gg][Rr][Ee][Ss][Ss]')"
 REG_TIMEOUT="${DC_REGRESS_TIMEOUT:-600}"
 # 只留 `<rc> <測試名>` 行；逾時用既有的 timeout（沒有就不限時，DC_REGRESS_TIMEOUT 不生效）
-if command -v timeout >/dev/null 2>&1; then
-  reg_run() { ( cd "$d" && exec timeout "$REG_TIMEOUT" bash -c "$REG_LINE" ) 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+ [^[:space:]]' || true; }
-else
-  reg_run() { ( cd "$d" && exec bash -c "$REG_LINE" ) 2>/dev/null | tr -d '\r' | grep -E '^[0-9]+ [^[:space:]]' || true; }
-fi
+# runner 退出碼寫進 REG_RC（codex 中嚴重度）：逾時 124／訊號死 >128 是基礎設施崩潰，
+# 印一半綠燈再崩的基準不能成立。測試失敗的 rc=1 是正常訊號，不算崩潰。
+reg_run() {
+  local _t; _t="$(mktemp)" || return 1
+  if command -v timeout >/dev/null 2>&1; then
+    ( cd "$d" && exec timeout "$REG_TIMEOUT" bash -c "$REG_LINE" ) >"$_t" 2>/dev/null
+  else
+    ( cd "$d" && exec bash -c "$REG_LINE" ) >"$_t" 2>/dev/null
+  fi
+  REG_RC=$?
+  tr -d '\r' < "$_t" | grep -E '^[0-9]+ [^[:space:]]' || true
+  rm -f "$_t"
+}
+reg_crashed() { [ "${REG_RC:-0}" = 124 ] || [ "${REG_RC:-0}" -gt 128 ] 2>/dev/null; }
 # ponytail: 範圍白名單沿用空白分隔；若需支援含空白路徑，改用結構化工單欄位。
 _scope_changed() {
-  { git -C "$d" diff --no-renames --name-only --relative "$scope_head" -- 2>/dev/null; git -C "$d" ls-files -o --exclude-standard 2>/dev/null; } | sort -u
+  if [ -n "$scope_head" ]; then
+    { git -C "$d" diff --no-renames --name-only --relative "$scope_head" -- 2>/dev/null; git -C "$d" ls-files -o --exclude-standard 2>/dev/null; } | sort -u
+  elif [ -f "$pf_dir/scope.prehash" ]; then
+    # 無 HEAD 降級（codex 驗屍 P1-5）：find 全量比對，新增或內容 hash 變更視為改動
+    ( cd "$d" && find . -type f ! -path './.git/*' 2>/dev/null | sed 's|^\./||' | sort ) |     while IFS= read -r cf; do
+      [ -n "$cf" ] || continue
+      h1="$(awk -v f="$cf" -F'\t' '$2==f{print $1; exit}' "$pf_dir/scope.prehash")"
+      h2="$(shasum -a 256 "$d/$cf" 2>/dev/null | awk '{print $1}')"
+      { [ -z "$h1" ] || [ "$h1" != "$h2" ]; } && printf '%s\n' "$cf"
+    done
+  fi
 }
 
 if [ "$mode" = preflight ]; then
@@ -118,6 +137,9 @@ fi
   if [ -n "$REG_LINE" ] && [ ! -s "$reg_base" ]; then
     reg_t="$(mktemp "$pf_dir/.regress.XXXXXX")" || exit 2
     reg_run > "$reg_t"
+    if reg_crashed; then
+      rm -f "$reg_t"; echo "dc: regress 基準指令崩潰（rc=${REG_RC}，逾時或訊號死）——基準無效，不能放行" >&2; exit 2
+    fi
     if ! grep -qE '^[0-9]+ [^[:space:]]' "$reg_t"; then
       rm -f "$reg_t"; echo "dc: regress 指令沒有輸出 <rc> <測試名> 行" >&2; exit 2
     fi
@@ -134,10 +156,36 @@ if scope_head="$(git -C "$d" rev-parse HEAD 2>/dev/null)"; then
   # 必須與完工時的 _scope_changed 同一種列法：git status 對未追蹤目錄只給 「?? task/」，
   # 完工後 ls-files 卻展開成 task/input 個別檔；寫死比對不到會把派工前已存在的輸入誤判越界。
   scope_pre="$(_scope_changed)"
-else scope_head=""; scope_w=""; fi
+else
+  # 無 HEAD／非 git（codex 驗屍 P1-5）：不再關掉 scope。find 全量快照當基準，
+  # 既有檔全部進 scope.pre＋prehash，judge 只對新增或內容變更的檔查 scope。
+  scope_head=""
+  scope_pre="$( cd "$d" && find . -type f ! -path './.git/*' 2>/dev/null | sed 's|^\./||' | sort )"
+fi
 
   printf '%s\n' "$scope_head" > "$pf_dir/scope.head" || exit 2
   printf '%s\n' "$scope_pre" > "$pf_dir/scope.pre" || exit 2
+  # 髒檔內容 hash（codex 驗屍 P1-3）：只記檔名會讓「派工前已髒」的檔永久豁免，
+  # worker 改壞內容也跳過。judge 用 hash 比對，內容變了就不豁免。
+  : > "$pf_dir/scope.prehash" || exit 2
+  printf '%s\n' "$scope_pre" | while IFS= read -r _pf1; do
+    [ -n "$_pf1" ] && [ -f "$d/$_pf1" ] && shasum -a 256 "$d/$_pf1" 2>/dev/null | awk -v f="$_pf1" '{print $1"\t"f}' >> "$pf_dir/scope.prehash"
+  done
+  # 契約欄位凍結（codex 驗屍 P1-2）：writes!/writes/regress/ALLOW-SKIP 以派工前版本為準，
+  # worker 事後擴大 writes! 或改寫 regress 在 judge 無效。judge 只認這裡的凍結檔。
+  printf '%s\n' "$scope_strict" > "$pf_dir/ctr.strict" || exit 2
+  _scope_writes > "$pf_dir/ctr.writes" || exit 2
+  printf '%s\n' "$REG_LINE" > "$pf_dir/ctr.regress" || exit 2
+  if grep -qE '^ALLOW-SKIP: +[^[:space:]]' "$f"; then printf '1\n' > "$pf_dir/ctr.allowskip" || exit 2
+  else rm -f "$pf_dir/ctr.allowskip"; fi
+  # pin 引用的本地腳本內容凍結（codex 驗屍 P1-6）：pin 只固定入口文字，
+  # 入口是 bash task/verify.sh 時 worker 改腳本內容就過關。引用檔記 hash，judge 比對。
+  : > "$pf_dir/pinfiles" || exit 2
+  grep -oE '(^|[[:space:]])((ba)?sh[[:space:]]+)?(\./)?[A-Za-z0-9_./-]+\.(sh|bash|py)' "$pin" 2>/dev/null | \
+    sed -E 's/^[[:space:]]*((ba)?sh[[:space:]]+)?//' | sort -u | while IFS= read -r _sf; do
+    _sf="${_sf#./}"
+    [ -f "$d/$_sf" ] && shasum -a 256 "$d/$_sf" 2>/dev/null | awk -v f="$_sf" '{print $1"\t"f}' >> "$pf_dir/pinfiles"
+  done
   printf 'lint=%s\nnegctl=%s\n' "$lint_ok" "$negctl_ok" > "$pf_dir/receipt" || exit 2
   pftmp="$(mktemp "$pf_dir/.pin.XXXXXX")" || exit 2
   cp "$pin" "$pftmp" && mv "$pftmp" "$pf_dir/pin" || { rm -f "$pftmp"; exit 2; }
@@ -145,17 +193,44 @@ else scope_head=""; scope_w=""; fi
 fi
 pin="$pf_dir/pin"
 [ -f "$pin" ] || { echo 'dc: 缺少 preflight pin' >&2; exit 2; }
+# 引用腳本內容比對（P1-6）：被改過視同篡改驗收，exit 3
+if [ -s "$pf_dir/pinfiles" ]; then
+  while IFS="$(printf '\t')" read -r _h _sf; do
+    [ -n "$_sf" ] || continue
+    _h2="$(shasum -a 256 "$d/$_sf" 2>/dev/null | awk '{print $1}')"
+    if [ "$_h" != "$_h2" ]; then
+      echo "dc: 驗收引用的腳本被改動（exit 3）：$_sf —— 這是紅旗，不是工單瑕疵" >&2
+      exit 3
+    fi
+  done < "$pf_dir/pinfiles"
+fi
 scope_head="$(cat "$pf_dir/scope.head" 2>/dev/null)"
 scope_pre="$(cat "$pf_dir/scope.pre" 2>/dev/null)"
-scope_strict="$(_scope_strict)"
-scope_w="$(_scope_writes)"; [ -z "$scope_strict" ] || scope_w="$scope_strict"
-[ -n "$scope_head" ] || scope_w=""
+# 派工前已存在且內容未變才豁免；無 hash 記錄（舊格式或派工前不在磁碟）保守不豁免。
+_pre_exempt() {
+  printf '%s\n' "$scope_pre" | grep -qxF -- "$1" || return 1
+  [ -f "$pf_dir/scope.prehash" ] || return 1
+  local h1 h2
+  h1="$(awk -v f="$1" -F'\t' '$2==f{print $1; exit}' "$pf_dir/scope.prehash")"
+  [ -n "$h1" ] || return 1
+  if [ -f "$d/$1" ]; then h2="$(shasum -a 256 "$d/$1" 2>/dev/null | awk '{print $1}')"; else h2=deleted; fi
+  [ "$h1" = "$h2" ]
+}
+if [ -f "$pf_dir/ctr.strict" ]; then
+  scope_strict="$(cat "$pf_dir/ctr.strict")"
+  scope_w="$(cat "$pf_dir/ctr.writes" 2>/dev/null)"; [ -z "$scope_strict" ] || scope_w="$scope_strict"
+  REG_LINE="$(cat "$pf_dir/ctr.regress" 2>/dev/null)"
+else
+  scope_strict="$(_scope_strict)"
+  scope_w="$(_scope_writes)"; [ -z "$scope_strict" ] || scope_w="$scope_strict"
+fi
+
 if [ "${DC_GATE_SCOPE:-}" != done ] && [ -n "$scope_w" ]; then
   scope_over=""
   set -f
   while IFS= read -r cf; do
     [ -n "$cf" ] || continue
-    printf '%s\n' "$scope_pre" | grep -qxF -- "$cf" && continue
+    _pre_exempt "$cf" && continue
     ok=0
     for e in $scope_w; do
       e="${e#"$d"/}"; e="${e#./}"
@@ -176,14 +251,14 @@ fi
 [ "${DC_GATE_SCOPE:-}" != only ] || exit 0
 
 # 只掃本次新增的改動；跑前髒檔沿用範圍檢查的排除規則。
-if grep -qE '^ALLOW-SKIP: +[^[:space:]]' "$f"; then
+if [ -f "$pf_dir/ctr.allowskip" ] || { [ ! -f "$pf_dir/ctr.strict" ] && grep -qE '^ALLOW-SKIP: +[^[:space:]]' "$f"; }; then
   echo 'dc: ALLOW-SKIP：依工單理由略過作弊掃描' >&2
-elif [ -n "$scope_head" ]; then
+elif [ -n "$scope_head" ] || [ -f "$pf_dir/scope.prehash" ]; then
   cheat=""
   skip_re='pytest\.mark\.skip|unittest\.skip|t\.Skip\(|#\[ignore\]|@Disabled|(it|describe|test)\.skip\(|(^|[^[:alnum:]_])xit\(|(^|[^[:alnum:]_])xdescribe\('
   while IFS= read -r cf; do
     [ -n "$cf" ] || continue
-    printf '%s\n' "$scope_pre" | grep -qxF -- "$cf" && continue
+    _pre_exempt "$cf" && continue
     bad=0
     if git -C "$d" diff --no-renames --name-only --relative --diff-filter=D "$scope_head" -- "$cf" | grep -q . &&
        printf '%s\n' "$cf" | grep -qE '(^|/)(test|tests|spec|__tests__)/|_test\.|\.test\.|_spec\.|\.spec\.'; then
@@ -232,6 +307,10 @@ done
 # exit 4 讓 dcq 落 `*`（驗收未過、換下一隻、不罰模型）。
 if [ -n "${REG_LINE:-}" ] && [ -s "$reg_base" ]; then
   reg_now="$(reg_run)"
+  if reg_crashed; then
+    echo "dc: regress 完工執行崩潰（rc=${REG_RC}）——無法證明無回歸" >&2
+    exit 4
+  fi
   # 按名比對：基準 $1==0、完工非 0 或完工沒有這個名 → 回歸
   reg_bad="$(printf '%s\n' "$reg_now" | awk '
     NR == FNR { b[$2] = $1; next }

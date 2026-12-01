@@ -1,0 +1,3 @@
+# 測試 fixture 裡的金絲雀假 key 不是密鑰（pre-push guard 誤擋，2026-12-01）
+[allowlist]
+paths = ['''delegate-guard/hooks/test/''']

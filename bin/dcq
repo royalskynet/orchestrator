@@ -26,6 +26,14 @@ SELF_REAL="$(readlink -f "$0")"
 SELF_M0="$(stat -c %Y "$SELF_REAL" 2>/dev/null || stat -f %m "$SELF_REAL" 2>/dev/null || echo 0)"
 
 Q="${DCQ_HOME:-$HOME/.dcq}"
+# 派od 別名（2026-11-30）：DCQ_MODELS=od 展開成 od 的模型清單，定義只放這一處。
+# 使用者 2026-11-30 定：od＝Zen 免費的 deepseek-v4.1-flash-free 先、Go 的 DeepSeek flash 墊底；Go 免費模型（opencode-go/*-free）不准進這條鏈。
+# Zen 那隻要 opencode.json 的 disabled_providers 不含 opencode 才打得通；清冊列維持 disabled（不進派of 池），這裡點名才用。
+# glm-5.3-flash-free 11-30 已被 Zen 下架（/zen/v1/models 沒有、models.dev 標 deprecated），不放。
+# 換清單設 DCQ_OD_CHAIN；export 給子行程。
+# fake-only 測試模式：任何模型清單都降成 fake/test，永不碰真實上游（必須在 od 展開之前）。
+[ "${DC_TEST_MODE:-}" = fake-only ] && export DCQ_MODELS=fake/test
+[ "${DCQ_MODELS:-}" = od ] && export DCQ_MODELS="${DCQ_OD_CHAIN:-deepseek-v4.1-flash-free opencode-go/deepseek-v4.1-flash}"
 # 自動起的 runner 放哪個 tmux server（#22）：有 DCQ_TMUX 就照它；沒設時正式佇列用 dcq，
 # 其他佇列（測試的暫存 DCQ_HOME、別人的佇列）用 dcq-<cksum>，不碰正式 socket。
 dcq_sock() { :
@@ -71,6 +79,20 @@ POOL_ZEN="${DCQ_POOL_ZEN-$(cat_pool free zen)}"
 # 2026-10-09 依 gaps.tsv＋runner.log 重排：longcat 20 跑 8 停滯（40%）、PASS 3；nemotron-3-ultra
 # 11 跑 0 停滯、PASS 4，最大靜默 153s。longcat 移到整個免費層最後，仍排在付費層之前（免費優先）。
 MODELS="${DCQ_MODELS:-$POOL_ZEN${POOL_GO:+ $POOL_GO}}"
+# 根因層修補 2026-12-01：逐單指定的模型名必須在清冊，不在就拒絕入列（fix 12439 同源）
+# 只在入列（add）時驗：typo 攔截的目的是不讓錯模型名進佇列；run/status 等命令常被
+# 測試或臨時指定模型（如 m1），在啟動時硬拒會讓整個 runner 空跑（killgrace regression 根因）。
+if [ "${1:-}" = add ] && [ -n "${DCQ_MODELS:-}" ] && [ "${DCQ_CATALOG_CHECK:-1}" != off ]; then
+  badlist=""
+  for m in $DCQ_MODELS; do
+    [ "${DC_TEST_MODE:-}" = fake-only ] && case "$m" in fake|fake/*) continue ;; esac
+    awk -F '\t' '!/^#/ && NF>=7 && $7!="" {print $7}' "$CAT/models.tsv" 2>/dev/null | grep -qx "$m" || badlist="$badlist $m"
+  done
+  if [ -n "$badlist" ]; then
+    echo "dcq: 模型不在清冊：${badlist}（查 catalog/models.tsv）" >&2
+    exit 2
+  fi
+fi
 # #23 逐單指定模型（job 檔的 MODELS=）用同一支 fit_pool，但 fit_pool 的 EASY_ONLY 過濾要關：
 # codex/* 沒在清冊 fit 欄，有被硬單挑過的會在 EASY_ONLY，指定它的單不能反被自己剔掉。
 JOB_FIT=1   # 0＝fit_pool 不套難度過濾（逐單指定模型用）
@@ -389,6 +411,7 @@ oc_direct_ok() {
 OR_HC_S="${DCQ_OR_HC_S:-120}"
 or_alive() {  # $1=opencode.json
   local c="$Q/.health/@omniroute.hc" u code t
+  [ "${DC_TEST_MODE:-}" = fake-only ] && return 0
   [ "${DCQ_OR_HC:-1}" = 0 ] && return 0
   # 組池在 now()／mtime() 定義之前跑，這裡內聯
   t=$(stat -c %Y "$c" 2>/dev/null || stat -f %m "$c" 2>/dev/null || echo 0)
@@ -668,6 +691,7 @@ go_resync() {
 ZEN_STATE="${DCQ_ZEN_STATE:-$Q/logs/zen-models.json}"
 ZEN_MODELS_URL="${DCQ_ZEN_MODELS_URL:-https://opencode.ai/zen/v1/models}"
 zen_resync() {
+  [ "${DC_TEST_MODE:-}" = fake-only ] && return 0
   local lk="$Q/.health/.zenresync.lock" i=0 last tmp
   until mkdir "$lk" 2>/dev/null; do i=$((i + 1)); [ "$i" -ge 60 ] && break; sleep 1; done
   last=$(cat "$Q/.health/.zenresync.at" 2>/dev/null || echo 0)
@@ -739,10 +763,12 @@ err_sig() {
 # 總時限到＝工單的問題不是模型的；但模型可能已交件、只差 dc 來不及驗收（10-22 cabinet R1／R8
 # 做完仍記 FAIL rc=124）。殺掉後用同一份 pin 自己跑一次驗收，過就 PASS。$1 task $2 cwd $3 preflight dir
 jobmax_verify() {
-  local wv="${DC_BIN:-$(dirname "$(readlink -f "$0")")}/wo-verify"
-  [ -x "$wv" ] || return 1
-  if [ -f "$3/pin" ]; then ( cd "$2" && "$wv" "$1" --pinned "$3/pin" ) >/dev/null 2>&1
-  else ( cd "$2" && "$wv" "$1" ) >/dev/null 2>&1; fi
+  # 救援必須走完整 gate（scope/CHEAT/regress/K 次驗收），不得只跑 wo-verify（codex 驗屍 P1-1）。
+  # 無原始 pin 一律不得 PASS：pin 缺失代表契約沒被固定，跑當下工單等於讓 worker 自證。
+  [ -f "$3/pin" ] || return 1
+  local g="$(dirname "$(readlink -f "$0")")/gate"
+  [ -x "$g" ] || return 1
+  DC_GATE_QUIET=1 "$g" judge "$1" "$2" "$3" >/dev/null 2>&1
 }
 # Zen 免費閘道判濫用時 dc 寫全域閘檔（見 dc 的 ABUSE_RE）：沒有 provider 前綴的模型（Zen／Go 免費）一律視同冷卻，
 # 直接落到兜底層，不再逐隻換 Zen 模型連打。
@@ -1184,6 +1210,7 @@ zero_output() {  # $1=opencode export JSON；是＝rc 0
 # 存 <out 去掉 .out>.stall.json（遮罩、600）並把一行摘要印到 stderr 與 stalls.tsv。
 # 找不到 session、opencode 失敗都只略過：診斷不能拖累派工。
 stall_dump() {
+  [ "${DC_TEST_MODE:-}" = fake-only ] && return 0
   local out="$1" cwd="$2" ta="$3" model="$4" sid js sum d dp
   [ "${DCQ_STALL_DUMP:-1}" = 1 ] || return 0
   js="${out%.out}.stall.json"
@@ -1226,6 +1253,7 @@ dc_usage_from_out() {
 # 查詢失敗另在 stderr 印一行。DCQ_OC_DB 可覆寫路徑（測試與非預設安裝用）。
 # $3 可選：該次嘗試 .out 路徑；$4 可選：模型名。claude/*、codex/* 改從 .out 取 dc-usage（#34）。
 oc_usage() {
+  [ "${DC_TEST_MODE:-}" = fake-only ] && return 0
   local cwd="$1" ta="$2" out="${3:-}" model="${4:-}" db d dp sid
   case "$model" in claude/*|codex/*) dc_usage_from_out "$out"; return 0 ;; esac
   db="${DCQ_OC_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}"
@@ -1289,7 +1317,7 @@ oc_loop() {
 # 也算在內——驗收指令本身若靜默超過 STALL_S 會被誤判，STALL_S 要比最慢的驗收寬。
 watch_oc() {
   local id="$1" model="$2" task="$3" cwd="$4" t0="$5" paid="$6" out pid rc why=exit gap maxgap=0 t ta
-  local spin_s="${JOB_SPIN_S:-$SPIN_S}" sig="" sig_t s alive=0 tp chg_t=0 loop_done=0 loop_tp ll
+  local spin_s="${JOB_SPIN_S:-$SPIN_S}" sig="" sig_t s alive=0 tp chg_t=0 loop_done=0 loop_tp ll busy_since=0
   local u_out u_in u_cost used=0 budget_on=0 budget_done=0 budget_limit=""
   mkdir -p "$DC_PREFLIGHT_DIR"
   [ -r "$DC_PREFLIGHT_DIR/tok_used" ] && read -r used < "$DC_PREFLIGHT_DIR/tok_used"
@@ -1309,16 +1337,27 @@ watch_oc() {
   # 先建 600 空檔：底下的 `> "$out"` 只截斷不改權限，沒先建的話 .out 會吃預設 umask（644）
   ( umask 077; : > "$out" )
   # 鎖已由 claim_one 持有，告訴 dc 不要再拿一次。
-  DC_FREE_MODEL="$model" DC_LOCK_HELD=1 dc "$task" "$cwd" > "$out" 2>&1 &
+  # setsid：worker 自成 process group（pgid=pid）。root 暴斃時子程序被 reparent 會脫離父子樹，
+  # 但 pgid 跟著走，事後 kill -KILL -pgid 仍點得到（crash 孤兒 race 的正解）。
+  python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' env DC_FREE_MODEL="$model" DC_LOCK_HELD=1 dc "$task" "$cwd" > "$out" 2>&1 &
   pid=$!
   echo "$pid" > "$Q/running/$id.pid"
+  # 行程樹快照：root 一死子程序就被 reparent，事後 pgrep -P 抓不到（crash 孤兒 race）。
+  # 只能在 root 活著時週期快照，掃尾用最後一份快照補殺。
+  _KT_LIST=(); _killtree_walk "$pid"; treesnap=" ${_KT_LIST[*]} "
   while kill -0 "$pid" 2>/dev/null; do
     sleep "$POLL_S"
+    _KT_LIST=(); _killtree_walk "$pid" 2>/dev/null; [ "${#_KT_LIST[@]}" -gt 0 ] && treesnap=" ${_KT_LIST[*]} "
     t=$(now)
     # 工具還在跑：算活著，stall 從工具結束起算、spin 不計這段，只剩 JOB_MAX／ATTEMPT_MAX。
     # 10-21 前模型自跑 164s 的測試沒輸出也沒改檔，被判 spin／slow（WO-1/2 二十個嘗試）。
     # 暫停上限＝opencode bash 逾時（dc 注入 300s），卡死的工具不會無限暫停。maxgap 也不計這段，免得墊高 STALL_S 校準。
-    if oc_busy "$pid"; then alive=$t; sig_t=$(( sig_t + t - tp )); fi
+    # 連續忙碌上限（codex 中嚴重度）：oc_busy 只認「opencode 有子程序」，MCP／LSP 常駐程序會讓它永真，
+    # stall 永不觸發。工具卡死超過 BUSY_CAP_S（opencode bash 逾時 300s＋緩衝）就不再算活著，stall 照樣起算。
+    if oc_busy "$pid"; then
+      [ "$busy_since" = 0 ] && busy_since=$t
+      if [ $(( t - busy_since )) -le "${BUSY_CAP_S:-360}" ]; then alive=$t; sig_t=$(( sig_t + t - tp )); fi
+    else busy_since=0; fi
     tp=$t
     gap=$(mtime "$out"); [ "$alive" -gt "$gap" ] && gap=$alive; gap=$(( t - gap ))
     [ "$gap" -gt "$maxgap" ] && maxgap=$gap
@@ -1372,6 +1411,14 @@ watch_oc() {
     killtree "$pid" "$out"; break
   done
   wait "$pid" 2>/dev/null; rc=$?
+  # root 死後殘留的子程序是廢墟（root-centric 謬誤的另一半：watchdog 迴圈只管 root 活著時）；
+  # dcq 的 worker 沒有任何東西該活得比 root 久，無論正常結束或被殺都掃一遍。
+  killtree "$pid" "$out" 2>/dev/null
+  kill -KILL -"$pid" 2>/dev/null  # process group 補殺：reparent 過的孤兒也逃不掉
+  # 快照補殺：killtree 靠當下父子關係，root 早死時抓不到已 reparent 的孤兒；用最後快照點名。
+  for c in $treesnap; do
+    if kill -0 "$c" 2>/dev/null; then kill -TERM "$c" 2>/dev/null; sleep 0.3; kill -0 "$c" 2>/dev/null && kill -KILL "$c" 2>/dev/null; fi
+  done
   rm -f "$Q/running/$id.pid"
   # dc 提早結束的上游錯誤不是模型的錯（issue #8：10-24 起 ~240 筆額度錯誤記成 rc=1，Zen 免費全掉冷宮）。
   # quota＝額度用完，冷卻到重置；upstream＝限流／不可用／濫用閘，照舊短冷卻。兩者 rank_free 都不算樣本。
@@ -1602,7 +1649,9 @@ run_job() {
     [ -e "$Q/.cancel/$id" ] && { rc=130; break; }
     if [ $(( $(now) - t0 )) -ge "$JOB_MAX" ]; then
       if jobmax_verify "$task" "$cwd" "$DC_PREFLIGHT_DIR"; then
-        mv "$jobfile" "$Q/done/$id.job"; rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"
+        mv "$jobfile" "$Q/done/$id.job"
+           grep -q '^WT=' "$jobfile" 2>/dev/null || rm -rf "$DC_PREFLIGHT_DIR"
+           rm -rf "$Q/.src/$id"
         echo "dcq[$id] PASS（總時限 ${JOB_MAX}s 到，但驗收通過）model=$model" >&2; return 0
       fi
       rc=124; echo "dcq[$id] 超過總時限 ${JOB_MAX}s" >&2; break
@@ -1630,7 +1679,9 @@ run_job() {
         if [ "$bon" = 0 ] && [ "$paid" = 0 ] && [ -z "$jm" ] && [ "$JOB_TIER" = hard ] && [ "${pick%% *}" = COOL ] && [ "$BON_N" -ge 2 ]; then
           bon=1
           if bm="$(bon_run "$id" "$task" "$cwd" "$t0" "$tried" "$jobfile")"; then
-            mv "$jobfile" "$Q/done/$id.job"; rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"
+            mv "$jobfile" "$Q/done/$id.job"
+           grep -q '^WT=' "$jobfile" 2>/dev/null || rm -rf "$DC_PREFLIGHT_DIR"
+           rm -rf "$Q/.src/$id"
             echo "dcq[$id] PASS（best-of-N）model=$bm" >&2; return 0
           fi
           [ -e "$Q/.cancel/$id" ] && { rc=130; break; }
@@ -1735,17 +1786,21 @@ run_job() {
     case "$why:$rc" in
       exit:0) reset_fail "$model"
          echo "MODEL=$model" >> "$jobfile"   # status <id> 摘要用
-         if grep -q '^dc: SKIPPED' "$Q/logs/$id.$(fk "$model").out" 2>/dev/null; then
+         if [ -f "$DC_PREFLIGHT_DIR/skipped" ]; then
            echo 'SKIPPED=1' >> "$jobfile"   # 11-06：驗收動工前已過且工單標 NEG-CONTROL: n/a，沒派模型
            echo "dcq[$id] SKIPPED（已完成，驗收動工前就過；model=$model 未實際動工）" >&2
          fi
          mv "$jobfile" "$Q/done/$id.job"
          echo "dcq[$id] PASS model=$model" >&2
-         rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"   # 前置檢查憑證與快照只對這張工單有效，結案就收掉
+         grep -q '^WT=' "$jobfile" 2>/dev/null || rm -rf "$DC_PREFLIGHT_DIR"
+         rm -rf "$Q/.src/$id"   # 前置檢查憑證與快照只對這張工單有效，結案就收掉
          return 0 ;;
       # 總時限是工單的問題不是模型的：不罰模型、不再換
       jobmax:*) if jobmax_verify "$task" "$cwd" "$DC_PREFLIGHT_DIR"; then
-           mv "$jobfile" "$Q/done/$id.job"; rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"
+           printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F_%T)" "$model" 0 0 "" "$(( $(now) - ta ))" "${JOB_TIER:-}" "" "" "" >> "$Q/logs/gaps.tsv"
+           mv "$jobfile" "$Q/done/$id.job"
+           grep -q '^WT=' "$jobfile" 2>/dev/null || rm -rf "$DC_PREFLIGHT_DIR"
+           rm -rf "$Q/.src/$id"
            echo "dcq[$id] PASS（總時限 ${JOB_MAX}s 到，但驗收通過）model=$model" >&2; return 0
          fi
          rc=124; break ;;
@@ -1757,7 +1812,11 @@ run_job() {
          # 跟 jobmax 同款殺後驗收（fm-harness issue #5）：模型卡死／變慢／空轉／重複呼叫／超預算不等於沒交件，
          # 殺掉後用同一份 pin 驗一次，過了就記 PASS 不再換模型
          if jobmax_verify "$task" "$cwd" "$DC_PREFLIGHT_DIR"; then
-           mv "$jobfile" "$Q/done/$id.job"; rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"
+           # 救援證明模型其實交付了：補記 rc=0 通過樣本，排名不再把這次算失敗（codex 中嚴重度）
+           printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date +%F_%T)" "$model" 0 0 "" "$(( $(now) - ta ))" "${JOB_TIER:-}" "" "" "" >> "$Q/logs/gaps.tsv"
+           mv "$jobfile" "$Q/done/$id.job"
+           grep -q '^WT=' "$jobfile" 2>/dev/null || rm -rf "$DC_PREFLIGHT_DIR"
+           rm -rf "$Q/.src/$id"
            echo "dcq[$id] PASS（watchdog ${why} 殺掉，但驗收通過）model=$model" >&2; return 0
          fi
          rc=124; bump_fail "$model"; noretry="$noretry $model"
@@ -1785,11 +1844,19 @@ run_job() {
     # 飽和停損（借鏡 /research「兩次無新證據即關閉缺口」）：模型真的跑了（slow／spin／驗收未過）
     # 但 cwd 跟上一次嘗試結束時一模一樣，連續 SAT 次就停，不再換模型燒時間。上游失敗不算。
     if [ "$sat_n" -gt 0 ]; then
-      case "$why:$rc" in slow:*|spin:*|exit:[0-9]*) case "$why:$rc" in exit:1|exit:124) ;; *)
+      # exit:1 有跑到驗收（ran=1）也算嘗試：模型連續交件但驗收不過且 cwd 沒變，同樣是空轉（codex 中嚴重度）。
+      # exit:1 沒跑驗收＝上游失敗、exit:124＝逾時，都不算。
+      sat_count=0
+      case "$why:$rc" in
+        slow:*|spin:*|exit:0) sat_count=1 ;;
+        exit:1) [ "$ran" = 1 ] && sat_count=1 ;;
+        exit:[2-9]*) sat_count=1 ;;
+      esac
+      if [ "$sat_count" = 1 ]; then
         s="$(tree_sig "$cwd")"
         if [ "$s" = "$lastsig" ]; then nonew=$((nonew + 1)); else nonew=0; lastsig=$s; fi
-        [ "$nonew" -ge "$sat_n" ] && { rc=124; echo "dcq[$id] 飽和：連續 ${nonew} 次嘗試沒有新產出，停止" >&2; break; } ;;
-      esac ;; esac
+        [ "$nonew" -ge "$sat_n" ] && { rc=124; echo "dcq[$id] 飽和：連續 ${nonew} 次嘗試沒有新產出，停止" >&2; break; }
+      fi
     fi
   done
 
@@ -1943,8 +2010,23 @@ wt_finish() {
   done
   echo $$ > "$Q/.cwdlock/$h/pid"
   if git -C "$cwd0" -c user.name=dcq -c user.email=dcq@localhost merge -q --no-edit "dcq/$id" >/dev/null 2>&1; then
-    echo 'MERGED=1' >> "$job"; wt_drop "$cwd0" "$wt" "$id"
-    echo "dcq[$id] 已 merge 回 $cwd0" >&2
+    # 合併後驗收（codex 驗屍 P1-4）：worktree 過不代表主 checkout 過（sibling 互動）。
+    # 用原 pin 在主 checkout 重判；不通過標 MERGE=broken，不算交付。
+    local pfd="$Q/.preflight/$id" taskf
+    taskf="$(sed -n 's/^TASK=//p' "$job" | tail -1)"
+    if [ -f "$pfd/pin" ] && [ -n "$taskf" ] && [ -f "$taskf" ]; then
+      if DC_GATE_QUIET=1 "$(dirname "$(readlink -f "$0")")/gate" judge "$taskf" "$cwd0" "$pfd" >/dev/null 2>&1; then
+        echo 'MERGED=1' >> "$job"; wt_drop "$cwd0" "$wt" "$id"
+        echo "dcq[$id] 已 merge 回 $cwd0（合併後驗收通過）" >&2
+      else
+        echo 'MERGE=broken' >> "$job"; wt_drop "$cwd0" "$wt" "$id" keep
+        echo "dcq[$id] merge 後驗收失敗：主 checkout 已合入但驗收不過，分支 dcq/$id 保留，請主 session 處理" >&2
+      fi
+    else
+      echo 'MERGED=1' >> "$job"; wt_drop "$cwd0" "$wt" "$id"
+      echo "dcq[$id] 已 merge 回 $cwd0" >&2
+    fi
+    rm -rf "$pfd"
   else
     git -C "$cwd0" merge --abort >/dev/null 2>&1
     echo 'MERGE=conflict' >> "$job"; wt_drop "$cwd0" "$wt" "$id" keep
@@ -2112,14 +2194,23 @@ killtree() {
   _KT_LIST=()
   _killtree_walk "$p"
   for c in "${_KT_LIST[@]}"; do kill -TERM "$c" 2>/dev/null || true; done
+  local orig=("${_KT_LIST[@]}")
   t0=$(now)
   while kill -0 "$p" 2>/dev/null; do
     [ $(( $(now) - t0 )) -ge "$grace" ] && break
     sleep 0.2
   done
-  if kill -0 "$p" 2>/dev/null; then
-    _KT_LIST=()
-    _killtree_walk "$p"
+  # root 死了不代表整棵樹死了：無視 TERM 的子程序（root 死後被 reparent）也要升級 KILL，
+  # 否則 timeout fixture 的 ignore-TERM 子程序會存活（zero-live 測試抓到的 regression）。
+  local survivors=()
+  for c in "${orig[@]}"; do kill -0 "$c" 2>/dev/null && survivors+=("$c"); done
+  if [ "${#survivors[@]}" -gt 0 ]; then
+    if kill -0 "$p" 2>/dev/null; then
+      _KT_LIST=()
+      _killtree_walk "$p"
+    else
+      _KT_LIST=("${survivors[@]}")
+    fi
     killscene "$p" "$out"
     for c in "${_KT_LIST[@]}"; do kill -KILL "$c" 2>/dev/null || true; done
   fi
@@ -2411,7 +2502,7 @@ O（Orchestrator，repo dispatch-router）＝派工智慧路由。
 ■ 派法（DCQ_ORDER，入列時寫進工單）
   派o/of free（預設）    只走免費的層（opencode free／freepool／懲罰／兜底／冷宮），全敗就失敗，不升訂閱
   派os   sub              訂閱層先，用盡回 opencode free → freepool → …，再 CLI 訂閱層（codex → claude），API 墊底
-  派od   指定模型          DCQ_MODELS=opencode-go/deepseek-v4.1-flash dcq add …；失敗不換層
+  派od   指定模型          DCQ_MODELS=od dcq add …：Zen 免費 deepseek-v4.1-flash-free → opencode-go/deepseek-v4.1-flash，全敗不換層（清單：DCQ_OD_CHAIN）
 
 ■ 免費分兩層，絕不混排（全部都由 opencode run 當外殼執行）
   1 opencode free：OpenCode 自家的非訂閱免費模型——Zen（dc_id 無斜線，如 big-pickle）＋opencode-go/*-free。
