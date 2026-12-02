@@ -96,7 +96,7 @@ chk "gaps.tsv 記 why=loop" "$(awk -F'\t' '$5=="loop"' "$DCQ_HOME/logs/gaps.tsv"
 chk "loops.tsv 記一行" "$(wc -l < "$DCQ_HOME/logs/loops.tsv" | tr -d ' ')" "1"
 chk "loops.tsv 欄位（模型/session/工具/次數）" "$(awk -F'\t' '{print $2"|"$3"|"$4"|"$5}' "$DCQ_HOME/logs/loops.tsv")" "m1|ses_loopk_m1|read|10"
 grep -q 'watchdog: m1 loop' "$T/loopk.out" || { echo "FAIL 沒印 watchdog loop"; fail=1; }
-chk "oc_loop 直測：10 筆同簽章命中" "$(oc_loop "$T/w1" "$ago" 0)" "$(printf '10\tread')"
+chk "oc_loop 直測：10 筆同簽章命中" "$(oc_loop "$T/w1" "$ago" 0)" "$(printf '10\tread\tses_loopk_m1')"
 chk "oc_loop 直測：樹有動過（since≥part 時間）豁免" "$(oc_loop "$T/w1" "$ago" "$(date +%s)")" ""
 
 # 2) 10 筆各不相同的呼叫 → 不判

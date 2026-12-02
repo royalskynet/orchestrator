@@ -44,7 +44,7 @@ REG_TIMEOUT="${DC_REGRESS_TIMEOUT:-600}"
 reg_run() {
   local _t; _t="$(mktemp)" || return 1
   if command -v timeout >/dev/null 2>&1; then
-    ( cd "$d" && exec timeout "$REG_TIMEOUT" bash -c "$REG_LINE" ) >"$_t" 2>/dev/null
+    ( cd "$d" && exec timeout --kill-after=10 "$REG_TIMEOUT" bash -c "$REG_LINE" ) >"$_t" 2>/dev/null
   else
     ( cd "$d" && exec bash -c "$REG_LINE" ) >"$_t" 2>/dev/null
   fi
@@ -225,7 +225,7 @@ else
   scope_w="$(_scope_writes)"; [ -z "$scope_strict" ] || scope_w="$scope_strict"
 fi
 
-if [ "${DC_GATE_SCOPE:-}" != done ] && [ -n "$scope_w" ]; then
+if [ "${DC_GATE_VERIFY_ONLY:-}" != 1 ] && [ "${DC_GATE_SCOPE:-}" != done ] && [ -n "$scope_w" ]; then
   scope_over=""
   set -f
   while IFS= read -r cf; do
@@ -251,7 +251,9 @@ fi
 [ "${DC_GATE_SCOPE:-}" != only ] || exit 0
 
 # 只掃本次新增的改動；跑前髒檔沿用範圍檢查的排除規則。
-if [ -f "$pf_dir/ctr.allowskip" ] || { [ ! -f "$pf_dir/ctr.strict" ] && grep -qE '^ALLOW-SKIP: +[^[:space:]]' "$f"; }; then
+if [ "${DC_GATE_VERIFY_ONLY:-}" = 1 ]; then
+  :
+elif [ -f "$pf_dir/ctr.allowskip" ] || { [ ! -f "$pf_dir/ctr.strict" ] && grep -qE '^ALLOW-SKIP: +[^[:space:]]' "$f"; }; then
   echo 'dc: ALLOW-SKIP：依工單理由略過作弊掃描' >&2
 elif [ -n "$scope_head" ] || [ -f "$pf_dir/scope.prehash" ]; then
   cheat=""
@@ -306,7 +308,11 @@ done
 # 回歸比對（#21）：基準綠、完工紅或這個測試名不再出現 → 回歸。基準本來就紅、基準沒有的新測試都不算。
 # exit 4 讓 dcq 落 `*`（驗收未過、換下一隻、不罰模型）。
 if [ -n "${REG_LINE:-}" ] && [ -s "$reg_base" ]; then
-  reg_now="$(reg_run)"
+  # codex：不能 reg_now="$(reg_run)"——子 shell 會吞掉 REG_RC，崩潰永遠漏判
+  reg_t="$(mktemp)" || { echo "dc: regress 暫存檔建立失敗" >&2; exit 4; }
+  REG_RC=99  # 先設非成功態：reg_run 本身失敗時不得沿用舊值
+  reg_run > "$reg_t" || true
+  reg_now="$(cat "$reg_t" 2>/dev/null)"; rm -f "$reg_t"
   if reg_crashed; then
     echo "dc: regress 完工執行崩潰（rc=${REG_RC}）——無法證明無回歸" >&2
     exit 4

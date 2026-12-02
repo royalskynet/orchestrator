@@ -12,7 +12,7 @@ export DC_FREECHECK=off DC_NEGCTL=0 DCQ_POLL_S=1 DCQ_AUTORANK=0 DCQ_POOLSYNC=0 D
 export DC_ZEN_GATE="$T/zen-gate" JEV_ZEN_STATUS_FILE="$T/jev-zen.json" DCQ_FREE_ROUNDS=1 DCQ_ORDER=default
 # zz 當 runner 的 DCQ_MODELS，好讓「沒帶的單照預設池」有別於後面的預設池
 export DCQ_JOB_MAX=20  # 突變後也必須有界結束，不等正式冷卻週期。
-export DCQ_POOL_GO="" DCQ_POOL_TAIL="" DCQ_POOL_PAID="" DCQ_POOL_ZEN="zz" DCQ_PAID_OK=all   # PAID_OK=all：逐單覆寫案例測階梯機制不是付費閘
+export DCQ_POOL_GO="" DCQ_POOL_TAIL="" DCQ_POOL_PAID="" DCQ_POOL_ZEN="zz" DCQ_PAID_OK=all DCQ_CATALOG_CHECK=off   # PAID_OK=all：逐單覆寫案例測階梯機制不是付費閘
 unset DCQ_MODELS DCQ_PREFER DCQ_ALLOW_API
 mkdir -p "$T/bin" "$T/w1" "$T/w2"
 cat > "$T/bin/dc" <<'EOF'
@@ -98,8 +98,9 @@ done
 : > "$TRACE"
 # opencode.json 未宣告的會被剔出池（run4 的 omniroute/t1 就沒進去）：用裸名當池，才會真的被叫到
 DCQ_POOL_PAID="opencode-go/g1" DCQ_POOL_TAIL="zz" DCQ_POOL_CLAUDE="" DCQ_ALLOWED_FAILS=9 "$R/bin/dcq" run -j 1 >"$T/run6.out" 2>&1
+chk "ORDER=default 指定模型全失敗不換層" "$(grep "^odefault " "$TRACE" | cut -d' ' -f2 | sort -u | tr '\n' ' ')" "codex/default "
+chk "ORDER=free 指定 sub 模型被 free billing 閘擋下（不呼叫 executor）" "$(grep -c '^ofree codex/default$' "$TRACE" 2>/dev/null)" "0"
 for o in default free; do
-  chk "ORDER=$o 指定模型全失敗不換層" "$(grep "^o$o " "$TRACE" | cut -d' ' -f2 | sort -u | tr '\n' ' ')" "codex/default "
   chk "ORDER=$o 指定模型全失敗落 failed" "$(ls "$DCQ_HOME"/failed/*-o"$o".job 2>/dev/null | wc -l | tr -d ' ')" "1"
   chk "ORDER=$o 指定模型全失敗不記 PAID=1" "$(grep -c '^PAID=1' "$DCQ_HOME/failed/"*-o"$o".job 2>/dev/null)" "0"
 done

@@ -28,6 +28,8 @@ echo "IN $n $cwd $DC_FREE_MODEL $(date +%s.%N)" >> "$TRACE"
 # 2026-10-21 前置檢查憑證：記下這次收到的 DC_PREFLIGHT_DIR（寫另一個檔，
 # 不塞進 TRACE —— TRACE 的 IN/OUT 配對被別的斷言用 awk 算並行度）
 [ -n "${DC_PREFLIGHT_DIR:-}" ] && echo "$n $DC_PREFLIGHT_DIR" >> "$PFLOG"
+# P1-1 起救援只認 preflight pin；真 dc 派工前會由 gate 建立，這裡假 dc 補同樣憑證
+[ -n "${DC_PREFLIGHT_DIR:-}" ] && : > "$DC_PREFLIGHT_DIR/pin"
 case "$n:$DC_FREE_MODEL" in defect*) echo "DC_TASK_DEFECT: line 3 x"; sleep 30 ;; slow*|hang*:m1) sleep 30 ;; spin*:m1|vspin*:m1) case "$n" in v*) echo "dc: 驗收 → wo-verify --pinned (cwd=$cwd, K=2)" ;; esac; for i in $(seq 8); do echo tick; sleep 1; done ;; wspin*:m1) for i in $(seq 8); do echo $i > "$cwd/f$i"; echo tick; sleep 1; done ;; busy*:m1) for i in $(seq 30); do echo tick; sleep 1; done ;; jm*:m1) sleep 30 ;; ho*:*) sleep 3 ;; *) sleep 1 ;; esac
 echo "OUT $n $cwd $DC_FREE_MODEL $(date +%s.%N)" >> "$TRACE"
 case "$n" in

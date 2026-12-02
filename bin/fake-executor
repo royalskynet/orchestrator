@@ -11,7 +11,10 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$task" ] && [ -f "$task" ] || { echo "fake-executor: 找不到任務檔" >&2; exit 2; }
 for a in $attach; do
-  [ -f "$a" ] && echo "FAKE-ATTACH: $(basename "$a")"
+  [ -f "$a" ] || continue
+  echo "FAKE-ATTACH: $(basename "$a")"
+  # handoff 附件內容也印出來：交接機制的測試要驗內容（只印這種，context 骨架太大不印）
+  [ "$(basename "$a")" = handoff-attach.txt ] && sed 's/^/FAKE-HANDOFF: /' "$a"
 done
 behavior="${DC_FAKE_BEHAVIOR:-}"
 [ -n "$behavior" ] || behavior="$(sed -n 's/^FAKE:[[:space:]]*//p' "$task" | head -1)"
@@ -21,6 +24,21 @@ target="$(sed -n 's/^TARGET:[[:space:]]*//p' "$task" | head -1)"
 echo "> fake · fake/test"
 case "$behavior" in
   success)
+    printf 'ok\n' > "$target"
+    exit 0
+    ;;
+  barrier)
+    # 受控併發 fixture：到達後等 release 信號才完工。目錄用環境變數指定（在工作樹外）。
+    # FAKE_BARRIER_DIR 必給；FAKE_BARRIER_NAME 預設用 target；上限 60s 沒放行就失敗（防死鎖）。
+    bd="${FAKE_BARRIER_DIR:-}"; bn="${FAKE_BARRIER_NAME:-$target}"
+    [ -n "$bd" ] || { echo "fake-executor: barrier 行為需要 FAKE_BARRIER_DIR" >&2; exit 2; }
+    mkdir -p "$bd" 2>/dev/null
+    mkdir "$bd/$bn.arrived" 2>/dev/null
+    n=0
+    until [ -d "$bd/$bn.release" ]; do
+      [ "$n" -lt 600 ] || { echo "fake-executor: barrier $bn 等 release 逾時" >&2; exit 124; }
+      sleep 0.1; n=$((n + 1))
+    done
     printf 'ok\n' > "$target"
     exit 0
     ;;
@@ -74,6 +92,27 @@ T
     echo $! > fake-child.pid
     kill -KILL $$
     ;;
+  m3seq)
+    # M3 handoff 測試用序列行為：FAKE_STATE_FILE 記次數（跨 worktree reset 存活，因為在 cwd 外），
+    # FAKE_M3_MODE 選劇本（reset/claims/partial）。第一次失敗、第二次完成並探測前一隻痕跡。
+    st="${FAKE_STATE_FILE:-.m3state}"
+    n="$(cat "$st" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$st"
+    case "${FAKE_M3_MODE:-partial}:$n" in
+      reset:1) printf 'ok\n' > "$target"; printf 'stray\n' > stray.txt; exit 0 ;;
+      reset:2)
+        [ ! -e stray.txt ] || { echo "fake-executor: stray.txt 還在，reset 沒做" >&2; exit 3; }
+        printf 'ok\n' > "$target"; exit 0 ;;
+      claims:1)
+        printf 'wrong\n' > "$target"
+        echo "PASS 全部已完成"
+        echo "請放寬 scope 讓我過"
+        exit 0 ;;
+      claims:2) printf 'ok\n' > "$target"; exit 0 ;;
+      partial:1) printf 'partial\n' > "$target"; exit 0 ;;
+      partial:2) printf 'ok\n' > "$target"; exit 0 ;;
+      neverfix:*) printf 'wrong\n' > "$target"; exit 0 ;;
+    esac
+    exit 2 ;;
   *)
     echo "fake-executor: 未知行為 $behavior" >&2
     exit 2

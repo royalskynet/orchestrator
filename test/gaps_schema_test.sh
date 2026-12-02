@@ -5,15 +5,15 @@ set -u
 . "$(dirname "$0")/env.sh"
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: got '$2' want '$3'"; fail=1; fi; }
-# 契約：10 欄；1=時間 2=模型 3=maxgap 4=rc 5=why 6=秒數 7=難度 8=out_tok 9=in_tok 10=cost
-line="$(printf '2026-01-01_00:00:00\tm\t1\t0\tstall\t5\teasy\t\t\t')"
-chk "契約行 10 欄" "$(printf '%s' "$line" | awk -F'\t' '{print NF}')" 10
+# 契約：13 欄；1=時間 2=模型 3=maxgap 4=rc 5=why 6=秒數 7=難度 8=out_tok 9=in_tok 10=cost 11=job id 12=attempt seq 13=handoff-used（M3 加）
+line="$(printf '2026-01-01_00:00:00\tm\t1\t0\tstall\t5\teasy\t\t\t\tj1\t1\t0')"
+chk "契約行 13 欄" "$(printf '%s' "$line" | awk -F'\t' '{print NF}')" 13
 chk "第 5 欄是 why" "$(printf '%s' "$line" | awk -F'\t' '{print $5}')" stall
-# 每個寫入點都用 10 欄格式（main＋兩處救援補記；逐行檢查，不許任何一處掉欄）
+# 每個寫入點都用 13 欄格式（main＋兩處救援補記；逐行檢查，不許任何一處掉欄）
 bad=0
 while IFS= read -r wl; do
   n="$(printf '%s' "$wl" | grep -o '%s' | wc -l | tr -d ' ')"
-  [ "$n" = 10 ] || { echo "FAIL 寫入點非 10 欄（$n）：$wl" | cut -c1-100; bad=1; }
+  [ "$n" = 13 ] || { echo "FAIL 寫入點非 13 欄（$n）：$wl" | cut -c1-100; bad=1; }
 done <<EOF2
 $(grep 'logs/gaps.tsv' bin/dcq | grep '%s')
 EOF2

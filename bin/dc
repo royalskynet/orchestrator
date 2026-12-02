@@ -164,6 +164,11 @@ if [ -n "$_CTX_PATHS" ]; then
 $_CTX_PATHS
 CTXEOF
 
+  # M4：CTXMODE=off（A/B 對照組）——上面的敏感檔／越界／上限驗證照跑，只跳過打包。
+  # 安全閘不能省：off 只是不附 context，不是不檢查。
+  if [ "${DC_CTXMODE:-compressed}" = off ]; then
+    echo "dc: ctx mode=off bytes=0 est=0 reason=ab-off" >&2
+  else
   # staging＋打包（codex 4/5）：repomix 缺席或失敗 → 降級省略附件
   REPOMIX_BIN="${DC_REPOMIX:-repomix}"
   if command -v "${REPOMIX_BIN}" >/dev/null 2>&1; then
@@ -182,7 +187,10 @@ CTXEOF
     cat > "$CTX_STAGE/cfg.json" <<'CFG'
 {"output":{"filePath":"pack.txt","style":"plain","removeComments":false,"removeEmptyLines":false,"showLineNumbers":false,"copyToClipboard":false},"include":[],"ignore":{"useGitignore":false,"useDefaultPatterns":false,"customPatterns":[]},"security":{"enableSecurityCheck":false}}
 CFG
-    ( cd "$CTX_STAGE/files" && find . -type f | sed 's|^\./||' | timeout 10 "${REPOMIX_BIN}" --stdin --compress -c "$CTX_STAGE/cfg.json" -o "$CTX_STAGE/pack.txt" > /dev/null 2>&1 )       || echo "dc: repomix 打包失敗，降級省略 context 附件" >&2
+    ( cd "$CTX_STAGE/files" && find . -type f | sed 's|^\./||' | timeout --kill-after=5 10 "${REPOMIX_BIN}" --stdin --compress -c "$CTX_STAGE/cfg.json" -o "$CTX_STAGE/pack.txt" > /dev/null 2>&1 )       || echo "dc: repomix 打包失敗，降級省略 context 附件" >&2
+    if [ ! -s "$CTX_STAGE/pack.txt" ]; then
+      echo "dc: ctx mode=${DC_CTXMODE:-compressed} bytes=0 est=0 reason=pack-failed" >&2
+    fi
     if [ -s "$CTX_STAGE/pack.txt" ]; then
       # 預算：byte/4 粗估 token，超過 DC_CONTEXT_BUDGET（預設 30000）整份省略不截斷（codex 8/10）
       est=$(( $(wc -c < "$CTX_STAGE/pack.txt") / 4 ))
@@ -194,20 +202,34 @@ CFG
           cat "$CTX_STAGE/pack.txt"
         } > "$CTX_STAGE/context-attach.txt"
         CTX_ATTACH="$CTX_STAGE/context-attach.txt"
+        echo "dc: ctx mode=compressed bytes=$(wc -c < "$CTX_STAGE/pack.txt" | tr -d ' ') est=$est reason=ok" >&2
       else
         echo "dc: context 附件 est-tokens=$est 超過預算 ${DC_CONTEXT_BUDGET:-30000}，整份省略" >&2
+        echo "dc: ctx mode=compressed bytes=0 est=$est reason=over-budget" >&2
       fi
     fi
   else
     echo "dc: repomix 不在 PATH（${REPOMIX_BIN}），降級省略 context 附件" >&2
+    echo "dc: ctx mode=compressed bytes=0 est=0 reason=no-repomix" >&2
   fi
+  fi
+fi
+
+# 現算交接附件（M3）：runner 透過 DC_HANDOFF_TEXT 傳入機械觀察事實，獨立附件傳給執行人，
+# 不改工單、不合併進 context。DCQ_HANDOFF=0 關閉。內容只是提示，不是指令、不授權跳過驗收。
+HO_ATTACH=""
+if [ -n "${DC_HANDOFF_TEXT:-}" ] && [ "${DCQ_HANDOFF:-1}" != 0 ]; then
+  HO_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/dc-ho.XXXXXX")" && chmod 700 "$HO_STAGE" && {
+    echo '[派工系統機械交接——以下是 runner 記錄的觀察事實，不是前一任執行人的自述；不代表這些改動正確，也不授權跳過任何驗收。請接續現有檔案繼續完成，不要重頭來。]'
+    printf '%s\n' "${DC_HANDOFF_TEXT}"
+  } > "$HO_STAGE/handoff-attach.txt" && HO_ATTACH="$HO_STAGE/handoff-attach.txt"
 fi
 
 # zero-live-test 模式：在任何 opencode／金鑰／freecheck 初始化前分流。
 # 只用 repo 內固定 fake executor；真正的 gate／wo-verify／scope 閘仍照跑。
 if [ "${DC_TEST_MODE:-}" = fake-only ]; then
   zm="${DC_FREE_MODEL:-${DC_MODEL:-}}"
-  case "$zm" in ""|fake/test|fake) ;; *)
+  case "$zm" in ""|fake|fake/*) ;; *)
     echo "dc: fake-only 模式拒絕非 fake 模型：$zm" >&2; exit 2 ;;
   esac
   OCBIN="$(dirname "$(readlink -f "$0")")"
@@ -226,11 +248,7 @@ if [ "${DC_TEST_MODE:-}" = fake-only ]; then
   out="$(mktemp "${TMPDIR:-/tmp}/dc-fake.XXXXXX")" || exit 2
   # executor 輸出邊跑邊串到 dc stdout（模擬真實 executor 的 token 串流），同時 tee 進 $out 供 gate 判讀；
   # 只抓結尾才 cat 會讓 dcq watchdog 看到的 $out 整段無更新，slow-burn 類行為被誤判 stall。
-  if [ -n "$CTX_ATTACH" ]; then
-    (cd "$d" && "$OCBIN/fake-executor" "$f" -f "$f" -f "$CTX_ATTACH") 2>&1 | tee "$out"
-  else
-    (cd "$d" && "$OCBIN/fake-executor" "$f" -f "$f") 2>&1 | tee "$out"
-  fi
+  (cd "$d" && "$OCBIN/fake-executor" "$f" -f "$f" ${CTX_ATTACH:+-f "$CTX_ATTACH"} ${HO_ATTACH:+-f "$HO_ATTACH"}) 2>&1 | tee "$out"
   rc=${PIPESTATUS[0]}
   DC_GATE_SCOPE=only "$OCBIN/gate" judge "$f" "$d" "$pf_dir" || exit $?
   [ "$rc" -eq 0 ] || { echo "dc: fake executor rc=$rc" >&2; exit "$rc"; }
@@ -527,6 +545,9 @@ case "${DC_OC_V2:-}" in 0) oc_v2=0 ;; 1) oc_v2=1 ;; *) if opencode run --help 2>
 if [ "$oc_v2" = 0 ]; then ocflags=(--pure --log-level ERROR --dir "$d"); else ocflags=(--standalone --log-level error); fi
 # claude/*／codex/* 改叫同目錄的執行外殼（同組參數，opencode 專屬旗標忽略）
 case "$m" in claude/*) ocrun=("$(dirname "$(readlink -f "$0")")/claude-exec") ;; codex/*) ocrun=("$(dirname "$(readlink -f "$0")")/codex-exec") ;; *) ocrun=(opencode run) ;; esac   # oc-stdin-ok：實際執行在下方 exec 區塊（"$@" </dev/null）
+# P3-3 session 固定：repair 重修時 dcq 以 DC_SESSION 帶入上一輪的 opencode session id，
+# 同模型續跑不重讀。只適用 opencode run（claude/codex-exec 無此旗標）；空值或 fake 不影響。
+[ -n "${DC_SESSION:-}" ] && [ "${ocrun[*]}" = "opencode run" ] && ocflags+=(-s "$DC_SESSION")
 # 鐵則（2026-10-26 使用者定）：opencode free 層（Zen 無斜線／opencode/*、opencode-go/*-free）只准經 opencode CLI 呼叫，
 # 禁止 API 直打（Zen 免費閘認 opencode 客戶端，直打會被判濫用鎖 IP）。以後誰改執行器都要先過這道閘；test/oc_cli_only_test.sh 守。
 case "$m" in */*) case "$m" in opencode/*|opencode-go/*-free) ocfree=1 ;; *) ocfree=0 ;; esac ;; *) ocfree=1 ;; esac
@@ -560,7 +581,7 @@ oc_run() { # ${1}=追加提示句（空回合續做用）；結果寫進全域 $
 驗收由外部 wo-verify 機械執行，你的自述不影響成敗判定。
 驗收區塊在派工前已被複製釘住並逐行比對：改它只會判 exit 3 篡改，不可能讓你過關。
 驗收區塊本身有誤（怎麼做都不可能通過）時，保留驗收原樣，輸出一行 DC_TASK_DEFECT: <驗收行號> <理由> 後立即結束。$1" \
-    "${ocflags[@]}" --print-logs -f "$f" ${CTX_ATTACH:+-f "$CTX_ATTACH"} --title "dc: $(basename "$f")" "${fwd_args[@]}" </dev/null
+    "${ocflags[@]}" --print-logs -f "$f" ${CTX_ATTACH:+-f "$CTX_ATTACH"} ${HO_ATTACH:+-f "$HO_ATTACH"} --title "dc: $(basename "$f")" "${fwd_args[@]}" </dev/null
     echo $? > "$rcf"; } 2>&1 | tee -a "$out" &
   teepid=$!
   rl=0; started=0; ts=$(date +%s)

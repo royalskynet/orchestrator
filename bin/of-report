@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# of-report：context A/B 報表（M4）。讀 ctx.tsv join gaps.tsv by job+model+attempt-seq，按 mode 分組統計。
+# 只顯示不改排名。用法：of-report <dcq-home>
+set -u
+Q="${1:-${DCQ_HOME:-$HOME/.dcq}}"
+cf="$Q/logs/ctx.tsv" gf="$Q/logs/gaps.tsv"
+[ -s "$cf" ] || { echo "of-report：還沒有 ctx.tsv 紀錄（工單要有 context: 行且跑過）"; exit 0; }
+awk -F'\t' '
+  # ctx.tsv：ts id model aseq ctxline → key = id|model|aseq（codex：job id 當 key 會把多 attempt 壓成最後一筆）
+  FILENAME==ARGV[1] {
+    m=""; est=""; r=""
+    n5=split($5, a, " ")
+    for (i=1; i<=n5; i++) {
+      if (a[i] ~ /^mode=/) { m=a[i]; sub(/^mode=/, "", m) }
+      if (a[i] ~ /^est=/) { est=a[i]; sub(/^est=/, "", est) }
+      if (a[i] ~ /^reason=/) { r=a[i]; sub(/^reason=/, "", r) }
+    }
+    if (m != "") {
+      if ($4 == "") { legacy++; next }  # 舊資料沒 aseq：不猜配對
+      k=$2 SUBSEP $3 SUBSEP $4
+      if (k in cm) dupk++
+      cm[k]=m; ce[k]=est; cr[k]=r
+    }
+    next
+  }
+  # gaps.tsv 13 欄：model=$2 rc=$4 sec=$6 id=$11 aseq=$12
+  {
+    id=$11; k=id SUBSEP $2 SUBSEP $12
+    if ($12 == "") { glegacy++; next }
+    if (!(k in cm)) { unmatched++; next }
+    mode=cm[k]; n[mode]++; if ($4==0) p[mode]++
+    es[mode]+=ce[k]; sec[mode]+=$6
+    if (cr[k] != "ok" && cr[k] != "") dr[mode" "cr[k]]++
+    seen[id]=mode  # job 最後一次出現的 mode（交付率分母用 job 級）
+  }
+  END {
+    printf "%-12s %5s %5s %7s %9s %9s\n", "mode", "n", "PASS", "rate", "avg-est", "avg-sec"
+    for (m in n) printf "%-12s %5d %5d %6.1f%% %9.0f %9.0f\n", m, n[m], p[m]+0, 100*(p[m]+0)/n[m], es[m]/n[m], sec[m]/n[m]
+    print "（attempt 級指標：rate 是單次嘗試驗收通過率，非工單最終交付率；avg-est 是 context 附件 token 粗估非總量）"
+    if (unmatched+0 > 0) printf "unmatched（gaps 有 ctx 無，或反之）: %d\n", unmatched
+    if (legacy+0 > 0 || glegacy+0 > 0) printf "legacy 缺 aseq 未配對: ctx=%d gaps=%d\n", legacy+0, glegacy+0
+    if (dupk+0 > 0) printf "重複 key: %d\n", dupk
+    first=1
+    for (d in dr) { if (first) { print "downgrade reasons:"; first=0 }; printf "  %-24s %d\n", d, dr[d] }
+  }' "$cf" "$gf"
