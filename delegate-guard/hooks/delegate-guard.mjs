@@ -7,6 +7,7 @@
 // 測試：node ~/dev/delegate-guard/hooks/test/delegate-guard.test.mjs
 import fs from 'node:fs';
 import { isOff, isMain, onPreTool, onWorkerBack, contextTokens, log } from './lib.mjs';
+import { devinDecision, devinSubagentDecision } from './devin-mode.mjs';
 import { gateDispatch, updateLedger, updateSess, invalidate, readLedger, anyRunning } from './ledger.mjs';
 
 export function preToolOutput(action) {
@@ -22,6 +23,8 @@ export function preToolOutput(action) {
 export function handlePre(payload) {
   const sid = payload.session_id;
   const ev = { tool: payload.tool_name, input: payload.tool_input ?? {}, cwd: payload.cwd ?? '', toolUseId: payload.tool_use_id ?? '' };
+  const dm = devinDecision({ sid, tool: ev.tool, input: ev.input, cwd: ev.cwd });
+  if (dm) return dm;
   const gate = gateDispatch(ev);
   if (gate?.deny) return { kind: 'gate', via: 'accept-gate', text: gate.deny };
   updateLedger(sid, (l) => {
@@ -41,8 +44,8 @@ if (isMain(import.meta.url)) {
   setTimeout(() => process.exit(0), 4500).unref();
   try {
     const payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-    if (isOff() || !payload.tool_name || payload.agent_id) process.exit(0);
-    const action = handlePre(payload);
+    if (isOff() || !payload.tool_name) process.exit(0);
+    const action = payload.agent_id ? devinSubagentDecision(payload) : handlePre(payload);
     if (action) log(`${action.kind}${action.cls ? `/${action.cls}` : ''}\t${action.via}\t${payload.tool_name}\t${String(payload.tool_input?.command ?? payload.tool_input?.file_path ?? payload.tool_input?.description ?? '').slice(0, 100).replace(/\s+/g, ' ')}`);
     const out = preToolOutput(action);
     if (out) process.stdout.write(JSON.stringify(out));

@@ -71,7 +71,7 @@ const WRITE_REDIR = (c) => [...c.matchAll(/&>>?|\d*>>?/g)].some((m) => {
   const t = c.slice(m.index + m[0].length).match(/^\s*(\S*)/)?.[1] ?? '';
   return t !== '/dev/null' && !/^&\d+$/.test(t);
 });
-const stripComments = (c) => c.replace(/(^|\s)#[^\n]*/g, '$1');
+export const stripComments = (c) => c.replace(/(^|\s)#[^\n]*/g, '$1');
 // 引號內含空白的片段（多半是字串參數）換成等長空白，避免把裡面的派工字樣當成真派工；
 // 不含空白的引號片段（例如 "/abs/wo.md"）保留，實際路徑照常解析。等長替換讓索引不位移。
 export function stripQuoted(command) {
@@ -106,7 +106,7 @@ export const isReadOnly = (raw) => {
 // 計次用：Read/Grep/Glob、唯讀 Bash 與純機械 Bash 不累加 st.calls（2026-11-04 瘦身＋issue #2：S1 只該量「要判斷的動作數」，cp/mkdir/git commit 這類搬動記錄不算）
 const COUNT_FREE = new Set(['Read', 'Grep', 'Glob']);
 const MECH_GIT = /^\s*(?:\w+=\S*\s+)*git\s+(?:add|commit|push|tag|checkout|switch|restore|merge|rebase|stash|pull|fetch|clone|mv|rm|init|branch|cherry-pick|reset|clean|config|remote|submodule|blame|apply|format-patch|archive)\b/;
-const MECH_SEG = /^\s*(?:\w+=\S*\s+)*(?:cd|cp|mv|mkdir|rmdir|rm|touch|chmod|chown|chgrp|ln|install|tar|zip|unzip|gzip|gunzip|bzip2|xz|sed)\b/;
+export const MECH_SEG = /^\s*(?:\w+=\S*\s+)*(?:cd|cp|mv|mkdir|rmdir|rm|touch|chmod|chown|chgrp|ln|install|tar|zip|unzip|gzip|gunzip|bzip2|xz|sed)\b/;
 // 純機械＝每一段（; && || | 換行切開）都是檔案搬動／git 記錄類動作；含 $( ) 反引號的保守不算
 export const isMechanical = (raw) => {
   const c = stripComments(String(raw ?? ''));

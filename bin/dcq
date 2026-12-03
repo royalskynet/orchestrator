@@ -26,6 +26,51 @@ SELF_REAL="$(readlink -f "$0")"
 SELF_M0="$(stat -c %Y "$SELF_REAL" 2>/dev/null || stat -f %m "$SELF_REAL" 2>/dev/null || echo 0)"
 
 Q="${DCQ_HOME:-$HOME/.dcq}"
+# dcq modes 是唯讀報表：在模型池初始化與 init/mkdir 前直接結束，避免任何佇列狀態被碰。
+if [ "${1:-}" = modes ]; then
+  shift
+  days="${1:-7}"
+  case "$days" in ''|*[!0-9]*) echo "dcq modes：天數必須是非負整數：$days" >&2; exit 2 ;; esac
+  cut="$(date -v-"${days}"d +%F_%T 2>/dev/null || date -d "-${days} days" +%F_%T)"
+  gf="$Q/logs/gaps.tsv"
+  [ -s "$gf" ] || gf=/dev/null
+  defchain="deepseek-v4.1-flash-free opencode-go/deepseek-v4.1-flash"
+  odchain="${DCQ_OD_CHAIN:-$defchain}"   # 預設鏈與目前自訂鏈都算 od，分類不隨環境變數翻轉
+  awk -F'\t' -v q="$Q" -v cutoff="$cut" -v odchain="$odchain" -v defchain="$defchain" '
+    function norm(x) { gsub(/^[ \t]+/, "", x); gsub(/[ \t]+$/, "", x); gsub(/[ \t]+/, " ", x); return x }
+    function jobclass(id,   ds,i,f,x,line,models,ord,cl) {
+      cl="unknown"; split("pending done failed", ds, " ")
+      for (i=1; i<=3; i++) {
+        f=q "/" ds[i] "/" id ".job"
+        if ((getline x < f) > 0) {
+          close(f); models=""; ord=""
+          while ((getline line < f) > 0) {
+            if (line ~ /^MODELS=/) models=substr(line, 8)
+            else if (line ~ /^ORDER=/) ord=substr(line, 7)
+          }
+          close(f)
+          if (models != "") cl=((norm(models)==norm(odchain) || norm(models)==norm(defchain)) ? "od" : (norm(models) ~ /^devin\// ? "devin" : "pin"))
+          else if (ord == "sub") cl="os"
+          else if (ord == "free" || ord == "") cl="of"
+          break
+        }
+      }
+      return cl
+    }
+    $1 >= cutoff {
+      cl="unknown"
+      if (NF >= 11) cl=jobclass($11)
+      n[cl]++; if ($4 == 0) p[cl]++
+      if ($10+0 > 0) paid[cl]++
+      cost[cl]+=$10+0
+    }
+    END {
+      printf "派法\t嘗試\tPASS\t付費嘗試\tcost\n"
+      split("od devin pin os of unknown", order, " ")
+      for (i=1; i<=6; i++) { c=order[i]; printf "%s\t%d\t%d\t%d\t%.6f\n", c, n[c]+0, p[c]+0, paid[c]+0, cost[c]+0 }
+    }' "$gf"
+  exit 0
+fi
 # 派od 別名（2026-11-30）：DCQ_MODELS=od 展開成 od 的模型清單，定義只放這一處。
 # 使用者 2026-11-30 定：od＝Zen 免費的 deepseek-v4.1-flash-free 先、Go 的 DeepSeek flash 墊底；Go 免費模型（opencode-go/*-free）不准進這條鏈。
 # Zen 那隻要 opencode.json 的 disabled_providers 不含 opencode 才打得通；清冊列維持 disabled（不進派of 池），這裡點名才用。
@@ -38,7 +83,11 @@ if [ "${DC_TEST_MODE:-}" = fake-only ]; then
   _fm=""; for _m in ${DCQ_MODELS:-}; do case "$_m" in fake|fake/*) _fm="$_fm${_fm:+ }$_m" ;; esac; done
   export DCQ_MODELS="${_fm:-fake/test}"; unset _fm
 fi
+# 派devin 別名（2026-12-03）：DCQ_MODELS=devin 只叫 Devin CLI 的 swe-2-high（SWE-2，禁用 2.1；不檢查價位）。
+# 單模型、不換層；模型固定，不可換。清冊列 status=disabled，不進任何池，只能點名。
+[ "${DCQ_MODELS:-}" = devin ] && { export DCQ_MODELS="devin/swe-2-high"; export DCQ_ORDER="${DCQ_ORDER:-sub}"; }
 if [ "${DCQ_MODELS:-}" = od ]; then
+  DCQ_OD_REQUESTED=1
   export DCQ_MODELS="${DCQ_OD_CHAIN:-deepseek-v4.1-flash-free opencode-go/deepseek-v4.1-flash}"
   # 預設 ORDER=free 會擋 billing 非 free 的 Go flash，墊底那隻永遠派不出去（2026-12-02 live 實測 rc=1「ORDER=free 阻擋」）；
   # od 的設計就是允許 Go 訂閱墊底，所以沒明講順序時用 sub。使用者自己設的 DCQ_ORDER 不動。
@@ -54,6 +103,25 @@ dcq_sock() { :
 # 2026-10-19 起各層預設名單一律從清冊 catalog/models.tsv 組（第 7 欄 dc_id、第 8 欄 fit），不再寫死在這裡；
 # 下面歷史註解裡的名單只是當時的實測紀錄。DCQ_POOL_* 有設的照舊整條覆寫。
 CAT="${DCQ_CATALOG:-$(dirname "$(readlink -f "$0")")/../catalog}"
+# od 鏈准入閘（2026-12-03）：只准 catalog billing=free，或 DeepSeek v4*flash*（可帶 opencode-go/）。
+# 查不到清冊列一律當非免費（fail-closed），防止 DCQ_OD_CHAIN 打錯字把昂貴模型混進預設派法。
+od_model_ok() {
+  case "$1" in deepseek-v4*flash*|opencode-go/deepseek-v4*flash*) return 0 ;; esac
+  awk -F '\t' -v m="$1" '!/^#/ && $7==m && $1=="free" { ok=1 } END { exit(ok ? 0 : 1) }' "$CAT/models.tsv" 2>/dev/null
+}
+if [ "${DCQ_OD_REQUESTED:-0}" = 1 ] && [ "${DC_TEST_MODE:-}" != fake-only ]; then
+  case "${1:-}" in
+    add|plan)
+      for _om in $DCQ_MODELS; do
+        if ! od_model_ok "$_om"; then
+          echo "dcq: od 鏈拒絕 ${_om}（非免費且非 DeepSeek flash）" >&2
+          exit 2
+        fi
+      done
+      unset _om
+      ;;
+  esac
+fi
 # $1=billing（free／sub／api）$2=zen（dc_id 無斜線）／slash（有斜線）；依清冊列序印 dc_id
 cat_pool() {
   [ -r "$CAT/models.tsv" ] || return 0
@@ -1049,6 +1117,10 @@ cmd_plan() {
       if [ -n "$ph" ]; then f="$(not_in "$ph" "$f")"; pe="$(not_in "$ph" "$pe")"; z="$(not_in "$ph" "$z")"; echo "  0 優先「${DCQ_PREFER}」：$ph"
       else echo "  ⚠ 優先「${DCQ_PREFER}」：免費層沒有名稱相符的模型，照原順序"; fi
     fi
+    # 逐單指定模型：run_job 不換層、全失敗就結案，預覽也只印那份清單（審計 F8；原本仍列兜底／訂閱等用不到的層）
+    if [ -n "${DCQ_MODELS:-}" ]; then
+      echo "[$n] $(basename "$task")　難度 $tier"; echo "  · 不換層：指定清單全失敗即結案（不降級、不升訂閱、不走 API）"; continue
+    fi
     case "$order" in free|foo) s=""; a="" ;; esac
     [ "$order" = oo ] && { f="$(oo_part "$f")"; pe=""; t=""; z=""; s=""; a=""; }
     [ "$order" = sub ] && c="$(fit_pool "$POOL_CLAUDE")"
@@ -1194,7 +1266,7 @@ cmd_add() {
   # 整合單：kind: integration 必須有依賴；強制非 worktree（在主 checkout 驗聯合契約）
   _kindv="$(sed -n 's/^kind:[[:space:]]*//p' "$task" | head -1 | tr -d '[:space:]')"
   if [ -n "$_kindv" ] && [ "$_kindv" != integration ]; then
-    rm -f "$jtmp"; rm -rf "$Q/.src/$id"; die "dcq add：未知 kind：$_kindv（唯一支援：integration；注意大小寫）"
+    rm -f "$jtmp"; rm -rf "$Q/.src/$id"; die "dcq add：未知 kind：${_kindv}（唯一支援：integration；注意大小寫）"
   fi
   if [ "$_kindv" = integration ]; then
     [ -n "${_deps:-}" ] || { rm -f "$jtmp"; rm -rf "$Q/.src/$id"; die "dcq add：kind: integration 必須有 depends:"; }
@@ -1313,7 +1385,7 @@ dc_usage_from_out() {
 oc_usage() {
   [ "${DC_TEST_MODE:-}" = fake-only ] && return 0
   local cwd="$1" ta="$2" out="${3:-}" model="${4:-}" db d dp sid
-  case "$model" in claude/*|codex/*) dc_usage_from_out "$out"; return 0 ;; esac
+  case "$model" in claude/*|codex/*|devin/*) dc_usage_from_out "$out"; return 0 ;; esac
   db="${DCQ_OC_DB:-${XDG_DATA_HOME:-$HOME/.local/share}/opencode/opencode.db}"
   [ -r "$db" ] || return 0
   command -v sqlite3 >/dev/null 2>&1 || return 0
@@ -1711,7 +1783,7 @@ run_job() {
       fi
     else
       if mv "$jobfile" "$Q/failed/$id.job" 2>/dev/null; then
-        echo "dcq[$id] FAIL（整合驗收未過 rc=$irc）" >&2
+        echo "dcq[$id] FAIL（整合驗收未過 rc=${irc}）" >&2
         rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"
       else
         echo "dcq[$id] 整合驗收未過且結案搬移失敗：job 留 running，現場保留" >&2
@@ -2719,7 +2791,7 @@ cmd_wait() {
         if [ -e "$Q/done/$id.job" ]; then echo "FAIL $id merge=$(sed -n 's/^MERGE=//p' "$Q/done/$id.job" | tail -1)"; rc=1
         elif [ -e "$Q/failed/$id.job" ]; then echo "FAIL $id $(sed -n 's/^LAST_RC=/rc=/p' "$Q/failed/$id.job" | tail -1)"; rc=1
         else echo "FAIL $id"; rc=1; fi ;;
-      *) echo "WAIT $id（逾時前未完成）"; rc=1 ;;
+      *) echo "WAIT ${id}（逾時前未完成）"; rc=1 ;;
     esac
   done
   if [ ${#ids[@]} -eq 0 ]; then
@@ -2845,7 +2917,9 @@ O（Orchestrator，repo dispatch-router）＝派工智慧路由。
 ■ 派法（DCQ_ORDER，入列時寫進工單）
   派o/of free（預設）    只走免費的層（opencode free／freepool／懲罰／兜底／冷宮），全敗就失敗，不升訂閱
   派os   sub              訂閱層先，用盡回 opencode free → freepool → …，再 CLI 訂閱層（codex → claude），API 墊底
-  派od   指定模型          DCQ_MODELS=od dcq add …：Zen 免費 deepseek-v4.1-flash-free → opencode-go/deepseek-v4.1-flash，全敗不換層（清單：DCQ_OD_CHAIN）
+  派devin 指定模型         DCQ_MODELS=devin dcq add …：只叫 Devin CLI swe-2-high（SWE-2；bin/devin-exec 只准 swe-2-high、不檢查價位、判 NOCHANGE／ASKED），單模型不換層
+  派od   指定模型          DCQ_MODELS=od dcq add …：Zen 免費 deepseek-v4.1-flash-free → opencode-go/deepseek-v4.1-flash，全敗不換層（清單：DCQ_OD_CHAIN）；
+                          od 鏈有准入閘：只准清冊免費模型或 DeepSeek flash，混入其他付費／未知模型即拒絕
 
 ■ 免費分兩層，絕不混排（全部都由 opencode run 當外殼執行）
   1 opencode free：OpenCode 自家的非訂閱免費模型——Zen（dc_id 無斜線，如 big-pickle）＋opencode-go/*-free。
@@ -2907,6 +2981,7 @@ usage() {
   dcq rescan                         抓 Zen 上游 /models 清單（零 token），上下架回灌名單與清冊
   dcq doctor [--fix]                 免費池健檢：各 provider 數、被剔出的模型（壞＝exit 1，刻意關閉＝略過）；--fix 印 opencode.json 補丁
   dcq rank [easy|mid|hard]           免費層排名統計（給難度＝只算該難度＋舊紀錄）
+  dcq modes [天數]                   唯讀派法報表：近 N 天（預設 7）od／pin／os／of／unknown 的嘗試、PASS、付費嘗試與 cost 合計
   dcq cancel <job-id>                取消一張工單（殺掉整棵程序樹，階梯不重試，移到 failed）
   dcq wait [id...] [--timeout S]     睡到這些工單結案（不給 id＝等佇列清空）；rc 0 全過／1 有失敗／124 逾時／3 沒有 runner
   dcq clear                          清空佇列與日誌
@@ -2994,6 +3069,7 @@ case "${1:-}" in
   contract) shift; cmd_contract "$@" ;;
   status) shift; cmd_status "$@" ;;
   doctor) shift; cmd_doctor "$@" ;;
+  modes)  shift; exit 0 ;;
   rank)   shift; [ "${1:-}" = --of-report ] && { bash "$(dirname "$(readlink -f "$0")")/of-report" "$Q"; exit 0; }; rank_free "${MODELS_MANUAL:-$MODELS}" table "${1:-}"; echo "名單同步：${SYNC_NOTE:-無變動}"; echo "兜底層：$POOL_TAIL"; echo "訂閱層：$POOL_PAID"; echo "CLI 訂閱層（只派os）：${POOL_CLAUDE:-無}"; echo "API 層：${POOL_API:-（關，DCQ_ALLOW_API=1 才開）}"; echo "hard 不派：${EASY_ONLY:-無}"; echo "mid 不派：${EASY_STRICT:-無}"; echo "provider 上限：${PROV_MAX:-無}" ;;
   rescan) RESYNC_MIN_S=0 zen_resync "每日清單掃" ;;
   sync-catalog) shift; SYNC_ADD_ZEN="$SYNC_ADD_ZEN" SYNC_ADD_SUB="$SYNC_ADD_SUB" SYNC_ADD_GOFREE="$SYNC_ADD_GOFREE" SYNC_RM="$SYNC_RM" \

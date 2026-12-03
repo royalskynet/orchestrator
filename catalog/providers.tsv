@@ -15,3 +15,4 @@ openrouter2	2	自有 freerouter key（第二帳號，額度獨立）；2026-11-2
 agnes	2	Agnes 免費 API（apihub.agnes-ai.com），額度未公開；2026-11-23 加
 groq	1	Groq 免費方案 8000 TPM，opencode 一次請求約 8k token，同時兩張必撞；2026-10-25 加
 claude	1	Claude 訂閱額度與主 session 共用（claude-exec，2026-10-25）：一次只跑一張，免得把主 session 擠到限額
+devin	2	Devin Pro Free mode 同時 session 上限 2（Max 為 4，換方案再改）；只管本機 dcq，M2 與手動 devin -p 不在內

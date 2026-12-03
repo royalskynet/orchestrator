@@ -11,6 +11,7 @@ import os from 'node:os';
 process.env.DEGUARD_STATE = `${tmp}/state`;
 process.env.DEGUARD_LOG = `${tmp}/log`;
 process.env.DEGUARD_OFF_FILE = `${tmp}/off`;
+process.env.DEGUARD_POLICY = `${tmp}/no-policy.conf`;   // 隔離真實 policy.conf（本機 order.default=devin 會讓 devin 模式攔掉這裡的寫檔測試）
 process.env.DEGUARD_DCQ_HOME = `${tmp}/dcq`;
 process.env.DECIDE_CASCADE_FILE = `${tmp}/cascade.json`;
 for (const d of ['pending', 'running', 'done', 'failed']) fs.mkdirSync(`${tmp}/dcq/${d}`, { recursive: true });

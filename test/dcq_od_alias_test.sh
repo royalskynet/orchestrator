@@ -46,8 +46,8 @@ DCQ_ALLOWED_FAILS=9 "$R/bin/dcq" run -j 1 >"$T/run2.out" 2>&1
 chk "全敗照鏈序：Zen 免費、Go flash，不換層" "$(grep '^f ' "$TRACE" | cut -d' ' -f2 | tr '\n' ' ')" "$CHAIN "
 chk "全敗落 failed" "$(ls "$DCQ_HOME/failed" 2>/dev/null | grep -c -- '-f\.job$')" "1"
 
-ido="$(DCQ_MODELS=od DCQ_OD_CHAIN="x/a-free x/b" "$R/bin/dcq" add "$T/m.md" "$T/w1" mid 2>/dev/null)"
-chk "DCQ_OD_CHAIN 可換鏈" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$ido.job")" "x/a-free x/b"
+ido="$(DCQ_MODELS=od DCQ_OD_CHAIN="opencode-go/deepseek-v4.1-flash deepseek-v4.1-flash-free" "$R/bin/dcq" add "$T/m.md" "$T/w1" mid 2>/dev/null)"
+chk "DCQ_OD_CHAIN 可換鏈" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$ido.job")" "opencode-go/deepseek-v4.1-flash deepseek-v4.1-flash-free"
 idx="$(DCQ_MODELS=opencode-go/deepseek-v4.1-flash "$R/bin/dcq" add "$T/m.md" "$T/w1" mid 2>/dev/null)"
 chk "明寫模型名不被別名改寫" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$idx.job")" "opencode-go/deepseek-v4.1-flash"
 # 2026-12-02：預設 ORDER=free 會擋 Go flash（billing 非 free），od 展開必須在沒明講順序時改用 sub；明講的順序不動

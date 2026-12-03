@@ -1,0 +1,180 @@
+diff --git a/delegate-guard/hooks/delegate-guard.mjs b/delegate-guard/hooks/delegate-guard.mjs
+index 9905122..0e51c68 100755
+--- a/delegate-guard/hooks/delegate-guard.mjs
++++ b/delegate-guard/hooks/delegate-guard.mjs
+@@ -7,6 +7,7 @@
+ // 測試：node ~/dev/delegate-guard/hooks/test/delegate-guard.test.mjs
+ import fs from 'node:fs';
+ import { isOff, isMain, onPreTool, onWorkerBack, contextTokens, log } from './lib.mjs';
++import { devinDecision } from './devin-mode.mjs';
+ import { gateDispatch, updateLedger, updateSess, invalidate, readLedger, anyRunning } from './ledger.mjs';
+ 
+ export function preToolOutput(action) {
+@@ -22,6 +23,8 @@ export function preToolOutput(action) {
+ export function handlePre(payload) {
+   const sid = payload.session_id;
+   const ev = { tool: payload.tool_name, input: payload.tool_input ?? {}, cwd: payload.cwd ?? '', toolUseId: payload.tool_use_id ?? '' };
++  const dm = devinDecision({ sid, tool: ev.tool, input: ev.input, cwd: ev.cwd });
++  if (dm) return dm;
+   const gate = gateDispatch(ev);
+   if (gate?.deny) return { kind: 'gate', via: 'accept-gate', text: gate.deny };
+   updateLedger(sid, (l) => {
+diff --git a/delegate-guard/hooks/test/delegate-guard.test.mjs b/delegate-guard/hooks/test/delegate-guard.test.mjs
+index c898517..2edd886 100644
+--- a/delegate-guard/hooks/test/delegate-guard.test.mjs
++++ b/delegate-guard/hooks/test/delegate-guard.test.mjs
+@@ -11,6 +11,7 @@ import os from 'node:os';
+ process.env.DEGUARD_STATE = `${tmp}/state`;
+ process.env.DEGUARD_LOG = `${tmp}/log`;
+ process.env.DEGUARD_OFF_FILE = `${tmp}/off`;
++process.env.DEGUARD_POLICY = `${tmp}/no-policy.conf`;   // 隔離真實 policy.conf（本機 order.default=devin 會讓 devin 模式攔掉這裡的寫檔測試）
+ process.env.DEGUARD_DCQ_HOME = `${tmp}/dcq`;
+ process.env.DECIDE_CASCADE_FILE = `${tmp}/cascade.json`;
+ for (const d of ['pending', 'running', 'done', 'failed']) fs.mkdirSync(`${tmp}/dcq/${d}`, { recursive: true });
+diff --git a/delegate-guard/hooks/devin-mode.mjs b/delegate-guard/hooks/devin-mode.mjs
+new file mode 100644
+index 0000000..def59af
+--- /dev/null
++++ b/delegate-guard/hooks/devin-mode.mjs
+@@ -0,0 +1,71 @@
++// devin 模式（2026-12-03 使用者定）：policy.conf 的 order.default=devin 且 agent.cc 不是 off 時，
++// 主 session 只規劃與裁決；寫程式、改檔交 ds-dispatch.sh（devin-exec）。Haiku 子代理（payload 帶 agent_id）在入口就放行。
++// 判斷只看「這條指令有沒有寫非規劃路徑」，不靠關鍵字放行整條（審查指出 `echo ds-dispatch.sh; echo x > src/a.js` 之類繞法）。
++// 放行：規劃產物（task/SPEC.md 等、/tmp、~/.dcq、~/.config、~/.local、~/.claude）、o 禁區（交給既有流程）、
++//   `# deguard:self <理由>`、沒有寫檔動作的 Bash（唯讀、git、跑測試、派工指令）。
++// 防鎖死：同一 session 連擋 3 次後放行並記 overridden；派工指令（且沒有寫檔）出現就歸零。
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { WRITE_TOOLS, STATE_DIR, safeId, targetPath, isForbidden, selfReason, stripQuoted, log } from './lib.mjs';
++
++const HOME = os.homedir();
++const policyFile = () => process.env.DEGUARD_POLICY || path.join(HOME, '.config/ds-claude/policy.conf');
++export function devinModeActive() {
++  let t = '';
++  try { t = fs.readFileSync(policyFile(), 'utf8'); } catch { return false; }
++  return /^order\.default=devin\s*$/m.test(t) && !/^agent\.cc=off\s*$/m.test(t);
++}
++
++// 先正規化（展開 ~、對 cwd 解析、消掉 ..）再比對，不吃字串片段
++const abs = (p, cwd) => path.resolve(cwd || '/', p.startsWith('~/') ? path.join(HOME, p.slice(2)) : p);
++const HOME_PLAN = ['.dcq', '.config', '.local', '.claude'].map((d) => path.join(HOME, d) + path.sep);
++export function planPath(p, cwd = '') {
++  const a = abs(p, cwd);
++  return /\/task\/[^/]+$/.test(a) || /^\/(?:private\/)?tmp\//.test(a) || HOME_PLAN.some((d) => a.startsWith(d));
++}
++const DISPATCH = /\bds-dispatch\.sh\b|(?:^|[\s;&|(/])dcq\s+(?:add|contract|ask|plan|start|wait|status)\b/;
++const HARD_WRITE = /\bsed\s+(?:-\w*i|--in-place)|\bperl\s+-\w*i|\btee\b|\bopen\([^)]*,\s*['"][wa]\+?b?['"]|\.write(?:_text|_bytes)?\(|writeFileSync/;
++const REDIR = /(^|[^>\d<])(?:\d|&)?>{1,2}\s*([^\s;&|]+)/g;
++const PATH_TOKEN = /(?:~|\.{0,2})\/[\w.\/@+-]+|\b[\w.-]+\/[\w.\/@+-]+|(?<![\w\/.-])[\w-]+\.[A-Za-z0-9]{1,6}\b/g;   // 含沒有斜線的檔名（a.js）
++
++const stFile = (sid) => path.join(STATE_DIR, `devin-${safeId(sid)}.json`);
++const readN = (sid) => { try { return JSON.parse(fs.readFileSync(stFile(sid), 'utf8')).n ?? 0; } catch { return 0; } };
++const writeN = (sid, n) => { try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(stFile(sid), JSON.stringify({ n })); } catch { /* fail-open */ } };
++
++const TEXT = (what) => `devin 模式（policy.conf order.default=devin）：主 session 只規劃與裁決，${what}要交給 devin-exec。\n` +
++  '做法：先寫 task/SPEC.md、task/scope.txt、task/verify.sh，再 `bash <ds-claude>/scripts/ds-dispatch.sh <工作目錄> <easy|mid|hard>`（run_in_background）；一次性工單用 `--task <工單.md>`，唯讀問題用 `--ask "問題"`。\n' +
++  'Haiku 能 100% 勝任的單步小活：開 `model: haiku` 子代理做（子代理內不攔）。確實無法派（要即時上下文、碰憑證）：Bash 加 `# deguard:self <理由>`。同一 session 連擋 3 次後放行並記 overridden。';
++
++// 回傳這條 Bash 寫到的、不屬於規劃路徑的東西；沒有就 null
++function bashWritesOutsidePlan(cmd, cwd) {
++  // 寫到 /dev/null、fd 複製、規劃路徑的重導向不算；引號內的 > 不算
++  const bare = cmd.replace(/(?:\d|&)?>{1,2}\s*\/dev\/null(?=[\s;&|)]|$)/g, ' ').replace(/\d?>&\d/g, ' ')
++    .replace(REDIR, (m, pre, t) => (planPath(t, cwd) ? pre : m));
++  const redirected = new RegExp(REDIR.source).test(stripQuoted(bare));
++  if (!redirected && !HARD_WRITE.test(bare)) return null;
++  if (redirected) return '重導向到非規劃路徑';
++  // sed -i／tee／python 寫檔：指令裡出現的每個路徑都在規劃區才放行（沒有任何路徑視為寫到未知處，擋）
++  const refs = bare.match(PATH_TOKEN) ?? [];
++  return refs.length > 0 && refs.every((r) => planPath(r, cwd)) ? null : '寫檔';
++}
++
++export function devinDecision({ sid, tool, input = {}, cwd = '' }) {
++  if (!devinModeActive()) return null;
++  let verdict = null;
++  if (WRITE_TOOLS.has(tool)) {
++    const p = targetPath(input);
++    if (p && !planPath(p, cwd) && !isForbidden(p)) verdict = `改檔（${path.basename(p)}）`;
++  } else if (tool === 'Bash') {
++    const cmd = String(input.command ?? '');
++    if (selfReason(cmd) !== null || isForbidden(cmd)) return null;
++    const w = bashWritesOutsidePlan(cmd, cwd);
++    if (w) verdict = `用 Bash ${w}`;
++    else if (DISPATCH.test(cmd)) { writeN(sid, 0); return null; }
++  }
++  if (!verdict) return null;
++  const n = readN(sid);
++  if (n >= 3) { log(`overridden\tdevin-mode\t${tool}`); return null; }
++  writeN(sid, n + 1);
++  return { kind: 'gate', via: 'devin-mode', text: TEXT(verdict) };
++}
+diff --git a/delegate-guard/hooks/test/devin-mode.test.mjs b/delegate-guard/hooks/test/devin-mode.test.mjs
+new file mode 100644
+index 0000000..bf24e5a
+--- /dev/null
++++ b/delegate-guard/hooks/test/devin-mode.test.mjs
+@@ -0,0 +1,64 @@
++// node hooks/test/devin-mode.test.mjs → ALL PASS
++import assert from 'node:assert/strict';
++import fs from 'node:fs';
++import os from 'node:os';
++import path from 'node:path';
++import { execFileSync } from 'node:child_process';
++const T = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-'));
++process.env.DEGUARD_STATE = path.join(T, 'state');
++process.env.DEGUARD_LOG = path.join(T, 'log');
++process.env.DEGUARD_POLICY = path.join(T, 'policy.conf');
++const { devinDecision } = await import('../devin-mode.mjs');
++const setPolicy = (s) => fs.writeFileSync(process.env.DEGUARD_POLICY, s);
++let n = 0; const sid = () => `s${++n}`;
++const d = (s, tool, input) => devinDecision({ sid: s, tool, input, cwd: '/work/repo' });
++const denied = (r) => r?.kind === 'gate';
++
++setPolicy('agent.cc=on\norder.default=devin\n');
++{ const s = sid();
++  assert.ok(denied(d(s, 'Edit', { file_path: '/work/repo/src/a.js' })), 'Edit 程式檔被擋（即使已 Read）');
++  assert.ok(denied(d(s, 'Write', { file_path: '/work/repo/README.md' })), 'README 也要派');
++  assert.equal(d(s, 'Write', { file_path: '/work/repo/task/SPEC.md' }), null, 'task/ 規劃產物放行');
++  assert.equal(d(s, 'Write', { file_path: '/tmp/spec.md' }), null, '/tmp 規格放行');
++  assert.equal(d(s, 'Edit', { file_path: `${os.homedir()}/.claude/agents/o-worker.md` }), null, 'o 禁區放行');
++  assert.equal(d(s, 'Bash', { command: 'git commit -qm x && git push' }), null, 'git 放行');
++  assert.equal(d(s, 'Bash', { command: 'bash test/foo_test.sh' }), null, '跑測試放行');
++  assert.equal(d(s, 'Bash', { command: 'ls -la | head' }), null, '唯讀放行');
++  assert.equal(d(s, 'Bash', { command: 'x=1 # deguard:self 要即時上下文\nsed -i s/a/b/ f.js' }), null, 'deguard:self 放行');
++}
++{ const s = sid();
++  assert.ok(denied(d(s, 'Bash', { command: "sed -i '' s/a/b/ src/a.js" })), 'sed -i 被擋');
++  assert.ok(denied(d(s, 'Bash', { command: "python3 - <<'EOF'\nopen('src/a.js','w').write('x')\nEOF" })), 'python heredoc 寫檔被擋');
++  assert.ok(denied(d(s, 'Bash', { command: 'echo hi > src/out.txt' })), '重導向寫程式檔被擋');
++  assert.equal(d(s, 'Bash', { command: 'echo hi > /tmp/out.txt' }), null, '重導向到 /tmp 放行');
++  assert.equal(d(s, 'Bash', { command: 'bash ~/dev/ds-claude/skills/ds-claude/scripts/ds-dispatch.sh /work/repo easy' }), null, 'ds-dispatch 放行');
++}
++{ const s = sid();   // 防鎖死：連擋 3 次，第 4 次放行；派工指令歸零
++  for (let i = 0; i < 3; i++) assert.ok(denied(d(s, 'Edit', { file_path: '/work/repo/a.js' })));
++  assert.equal(d(s, 'Edit', { file_path: '/work/repo/a.js' }), null, '第 4 次放行');
++  d(s, 'Bash', { command: 'ds-dispatch.sh /work/repo easy' });
++  assert.ok(denied(d(s, 'Edit', { file_path: '/work/repo/a.js' })), '派工後歸零重新擋');
++}
++{ const s = sid();   // 審查反例：不能靠關鍵字、cd /tmp、git、路徑技巧放行整條
++  for (const c of ['echo ds-dispatch.sh; echo x > src/a.js', 'mkdir -p src > src/a.js', 'cd /tmp; echo x > /work/repo/src/a.js',
++    'git status; echo x > src/a.js; git add src/a.js', 'echo x > src/.config/a.js', 'echo x > task/../src/a.js', 'echo hi > /dev/null.txt', 'echo hi &> src/out.txt', 'tee /tmp/log a.js'])
++    assert.ok(denied(d(`${s}${c.length}`, 'Bash', { command: c })), `反例要擋：${c}`);
++  assert.equal(d(`${s}t`, 'Write', { file_path: '/work/repo/task/plan.md' }), null, 'task/ 整個目錄放行');
++  assert.equal(d(`${s}n`, 'Bash', { command: 'echo hi > /dev/null; echo y 2>/dev/null' }), null, '/dev/null 放行');
++  assert.ok(denied(d(`${s}e`, 'Edit', { file_path: 'task/../src/a.js' })), 'Edit task/../ 要擋');
++  assert.equal(d(`${s}ok`, 'Bash', { command: 'git commit -qm "a <b@c.d>" && git push' }), null, 'git 訊息裡的 < > 不算寫檔');
++  assert.equal(d(`${s}ok2`, 'Bash', { command: 'printf "%s -> " x; for o in a b; do echo $o; done' }), null, '引號內 > 不算');
++  assert.equal(d(`${s}ok3`, 'Bash', { command: 'bash test/x_test.sh > /tmp/o.txt 2>&1; echo rc=$?' }), null, '跑測試輸出到 /tmp 放行');
++}
++setPolicy('order.default=od\n');
++assert.equal(d(sid(), 'Edit', { file_path: '/work/repo/a.js' }), null, 'order=od 不擋');
++setPolicy('order.default=devin\nagent.cc=off\n');
++assert.equal(d(sid(), 'Edit', { file_path: '/work/repo/a.js' }), null, 'agent.cc=off 不擋');
++fs.rmSync(process.env.DEGUARD_POLICY);
++assert.equal(d(sid(), 'Edit', { file_path: '/work/repo/a.js' }), null, '沒有 policy.conf 不擋');
++// 端到端：真的跑 hook 程序，帶 agent_id（Haiku 子代理）放行、主 session 被擋
++setPolicy('order.default=devin\n');
++const run = (extra) => execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'delegate-guard.mjs')], { input: JSON.stringify({ session_id: sid(), tool_name: 'Edit', tool_input: { file_path: '/work/repo/a.js' }, cwd: '/work/repo', ...extra }), env: process.env }).toString();
++assert.match(run({}), /"permissionDecision":"deny"/, '主 session 被擋（端到端）');
++assert.equal(run({ agent_id: 'a1' }), '', '子代理內放行（端到端）');
++console.log('ALL PASS');

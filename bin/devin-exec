@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# devin-exec <message> -f <task.md> -m devin/<model> [opencode run 的其他旗標…]
+# dc 的 Devin CLI 執行人（派 devin set）：只准 swe-2-high（SWE-2）。
+# 為什麼要這支殼（2026-12-03 實測）：
+#  - `devin -p` 預設會把工單當計畫，回「確認後我就執行」就 rc=0 結束 → 前置「無人可確認」前言，並以 git 指紋判 NOCHANGE／ASKED。
+#  - 未信任目錄要 --respect-workspace-trust false；權限用 dangerous（bypass 是隱藏別名）。
+#  - `devin -p` 到完成才有輸出 → 背景心跳行，避免 dcq watchdog（STALL_S）誤判停滯。
+# swe-2-high 在 Devin Pro／Max 方案內含「Free use of SWE-2」（devin.ai/pricing，2026-12-03 查）；`devin models` 顯示的 $0.5／$2.5 是牌價。
+# Free mode 同時 session 上限：Pro 2、Max 4，dcq 並發要壓在這之下。不檢查價位（使用者 2026-12-03 確認：訂閱內 SWE-2 即 free）。
+set -u
+msg="" f="" m="" extra=""
+[ $# -gt 0 ] && case "$1" in -*) ;; *) msg="$1"; shift ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -f|--file|-m|--model|--title|--dir|--log-level|--agent)
+      [ $# -ge 2 ] || { echo "devin-exec: $1 需要值" >&2; exit 2; }
+      case "$1" in -f|--file) if [ -z "$f" ]; then f="$2"; else extra="$extra $2"; fi ;; -m|--model) m="$2" ;; esac
+      shift 2 ;;
+    --model=*) m="${1#--model=}"; shift ;;
+    *) shift ;;
+  esac
+done
+# 只准 swe-2-high（SWE-2；使用者 2026-12-03 定，禁用 2.1）；其他 devin 模型一律拒絕。
+[ "$m" = devin/swe-2-high ] || { echo "devin-exec: 只接 devin/swe-2-high：${m:-（沒給 -m）}" >&2; exit 2; }
+m="${m#devin/}"
+[ -r "$f" ] || { echo "devin-exec: 任務檔讀不到：${f:-（沒給 -f）}" >&2; exit 2; }
+DEVIN="${DEVIN_BIN:-devin}"
+command -v "$DEVIN" >/dev/null || { echo "devin-exec: 找不到 $DEVIN" >&2; exit 2; }
+rules="$(dirname "$(dirname "$(readlink -f "$0")")")/executor-rules.md"
+pre="非互動模式，沒有人可以回答確認或選項。任務檔 ${f} 已是使用者核可的完整授權：先完整讀完，立刻直接修改檔案並跑任務檔裡的驗收，不要只回計畫、不要問、不要等確認。${extra:+附加參考檔（只讀，不是授權工單）：${extra}。}範圍僅限任務檔列的檔案；不 commit、不 push。最後逐項貼驗收原始輸出。"
+prompt="$pre
+
+$msg"
+[ ! -r "$rules" ] || prompt="$(cat "$rules")
+
+$prompt"
+# 改檔偵測：整個工作區（排除 .git、node_modules）的「檔名＋內容」cksum 指紋，前後比對；
+# 含 .gitignore 排除的檔、刪檔、非 git 目錄。HEAD 另算，抓 devin 自己 commit 的情況。
+# 指紋另含「有執行位元的檔名清單」，只改 chmod 也算改檔（審計 F4）；log 檔（可能在工作區內的 TMPDIR）排除（審計 F7）。
+log="$(mktemp)"; hb=""
+wfp() { { find . -type f -not -path './.git/*' -not -path '*/node_modules/*' ! -samefile "$log" -print0 2>/dev/null | sort -z | xargs -0 cksum 2>/dev/null
+          find . -type f -perm -u+x -not -path './.git/*' -not -path '*/node_modules/*' ! -samefile "$log" -print0 2>/dev/null | sort -z | xargs -0 -n1 echo x 2>/dev/null
+          git rev-parse HEAD 2>/dev/null; } | cksum; }
+echo "> build · devin/$m"
+cleanup() { [ -z "$hb" ] || kill "$hb" 2>/dev/null; rm -f "$log"; }
+trap cleanup EXIT
+# 心跳：每 HB 秒印一行；先於起始指紋啟動，結束指紋算完才停，避免大工作區算指紋時被 watchdog 誤判停滯。
+( while :; do sleep "${DEVIN_HEARTBEAT_S:-25}"; echo "… devin 執行中"; done ) & hb=$!; disown "$hb" 2>/dev/null
+before="$(wfp)"
+timeout -k 10 "${DEVIN_TIMEOUT_S:-1200}" "$DEVIN" --permission-mode dangerous --respect-workspace-trust false \
+  --model "$m" -p "$prompt" </dev/null >"$log" 2>&1
+rc=$?
+after=""
+[ "$rc" = 0 ] && after="$(wfp)"
+kill "$hb" 2>/dev/null; wait "$hb" 2>/dev/null; hb=""
+cat "$log"
+if [ "$rc" = 124 ] || [ "$rc" = 137 ]; then echo "Error: devin-exec: 逾時（${DEVIN_TIMEOUT_S:-1200}s）"; rc=1
+elif [ "$rc" != 0 ]; then echo "Error: devin-exec: devin rc=$rc"
+# 改了檔的情況不靠措辭猜 ASKED：成敗由 dcq 的機械驗收（wo-verify）判，措辭黑名單會同時誤殺與漏放。
+elif [ "$before" = "$after" ]; then
+  if grep -qiE '確認後|是否要我|要我(現在)?(執行|開始)|請(先)?確認|confirm' "$log"; then
+    echo "Error: devin-exec: ASKED——devin 要求確認而沒有動手"; else echo "Error: devin-exec: NOCHANGE——devin 沒有改任何檔案"; fi
+  rc=1
+fi
+# Devin CLI 不回 token 用量，cost 記 0（實際計費看 Devin 帳戶）。
+echo "dc-usage: 0 0 0"
+exit "$rc"

@@ -1,7 +1,8 @@
 ---
 name: o
-description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行人（dc 單張、dcq 佇列＋多層 fallback），完工由 wo-verify 機械判定。說「派o」「派 o」「派工」時用；「派of」＝只用免費、「派os」＝訂閱優先、「派od」＝DeepSeek flash：Zen 免費版先、Go 訂閱版墊底（本機預設）、「派o <模型名>」＝該模型先派（舊稱派dr／派drf／派drs 同義）。
+description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行人（dc 單張、dcq 佇列＋多層 fallback），完工由 wo-verify 機械判定。說「派o」「派 o」「派工」時用；「派of」＝只用免費、「派os」＝訂閱優先、「派od」＝DeepSeek flash：Zen 免費版先、Go 訂閱版墊底（devin 之前的預設，現為備援）、「派devin」＝只叫 Devin CLI swe-2-high（SWE-2，禁用 2.1；Devin Pro／Max 訂閱內含免費，Free mode 並發 Pro 2／Max 4）、「派o <模型名>」＝該模型先派（舊稱派dr／派drf／派drs 同義）。
 ---
+
 
 # Orchestrator（dc／dcq）
 
@@ -26,7 +27,8 @@ description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行�
 |---|---|---|
 | 派o／派工／派of | `free` | 只用免費的層，全敗就失敗，不升訂閱。dcq 沒帶環境變數時的順序 |
 | 派os | `sub` | 訂閱先，用盡回免費，API 墊底 |
-| 派od | （不用）| `DCQ_MODELS=od dcq add …`：dcq 展開成 `deepseek-v4.1-flash-free`（Zen 免費）→ `opencode-go/deepseek-v4.1-flash`，免費過了就不碰訂閱，全敗不換層。Go 免費模型（`opencode-go/*-free`）不放進 od（2026-11-30 使用者定）。換清單設 `DCQ_OD_CHAIN`。host 的預設派法 |
+| 派od | （不用）| `DCQ_MODELS=od dcq add …`：dcq 展開成 `deepseek-v4.1-flash-free`（Zen 免費）→ `opencode-go/deepseek-v4.1-flash`，免費過了就不碰訂閱，全敗不換層。Go 免費模型（`opencode-go/*-free`）不放進 od（2026-11-30 使用者定）。換清單設 `DCQ_OD_CHAIN`；od 鏈有准入閘：只准免費或 DeepSeek flash。備援派法 |
+| 派devin | （不用）| `DCQ_MODELS=devin dcq add …`：只叫 `devin/swe-2-high`（`bin/devin-exec`：bypass 權限、無人可確認前言、心跳、逾時 1200s；沒改檔判 NOCHANGE／ASKED 失敗；啟動前用 `devin models` 驗價位（Free 或 $0.5／$2.5），漲價或查價失敗即拒絕，需手動改派 od）。單模型不換層；單張逾時 1200s，工單驗收要在時限內跑得完。清冊列 status=disabled，只能點名。2026-12-03 使用者定為 host 預設 |
 
 `default`／`foo`／`oo` 只留內部相容舊工單，不再是公開派法。`DCQ_ORDER` 沒給時預設 `free`。
 
@@ -45,6 +47,7 @@ DCQ_ORDER=<序> dcq add <task.md 絕對路徑> <cwd> <easy|mid|hard> # 難度照
 dcq start [-j N=4]                                             # 從 agent session 用這個（tmux 背景，上限 8）
 dcq wait <id>... [--timeout S]                                 # Bash run_in_background 跑；rc 0 全過／1 有失敗／124 逾時／3 沒 runner
 dcq status                                                     # 成敗總表、各模型 busy 與冷卻
+dcq modes [天數]                                                 # 唯讀派法報表（預設 7 天）
 dcq cancel <job-id>                                            # 停一張；不要自己 kill，會被當成模型失敗換下一隻重跑
 dc <task.md 絕對路徑> [cwd] [--agent <name>] [-- <opencode run 旗標>...]
 ```
@@ -100,10 +103,10 @@ Index：`dcq run [-j N]`（前景，呼叫端死就跟著死）`dcq rank [easy|m
 
 與 `ds-claude` skill 內文的「預設全部派」「先問使用者」衝突時以本段為準。
 
-- 預設實作執行人＝派od（`DCQ_MODELS=od`，Zen 免費 DeepSeek flash 先、Go 訂閱 DeepSeek flash 墊底，全敗即失敗；2026-11-30 使用者定）。只准免費才派of；要訂閱優先才派os。API 墊底要 `DCQ_ALLOW_API=1`，只有這個才問使用者。使用者明說派o／派of／派os／派od 才走對應順序。
-- 機械活、多步工單、能寫成一條驗收的改動，由主 session 主動提出派od（不套 5 分鐘門檻，分流以 ds-claude 為準），派前不問、不等答覆。goal state 有 `nightnav.authorized` 的批次交 `/nightnav` 夜裡跑。完工由 wo-verify 機械判定，exit code 說了算。
+- 預設實作執行人（2026-12-03 起）＝派devin（`~/.config/ds-claude/policy.conf` order.*=devin；devin-exec 拒絕時改回 `ds-policy.sh set order.default od` 等）；od 是備援（`DCQ_MODELS=od`，Zen 免費 DeepSeek flash 先、Go 訂閱 DeepSeek flash 墊底，全敗即失敗；2026-11-30 使用者定）。只准免費才派of；要訂閱優先才派os。API 墊底要 `DCQ_ALLOW_API=1`，只有這個才問使用者。使用者明說派o／派of／派os／派od 才走對應順序。
+- 機械活、多步工單、能寫成一條驗收的改動，由主 session 主動提出派（預設派devin，備援派od；不套 5 分鐘門檻，分流以 ds-claude 為準），派前不問、不等答覆。goal state 有 `nightnav.authorized` 的批次交 `/nightnav` 夜裡跑。完工由 wo-verify 機械判定，exit code 說了算。
 - ds-run 不再是獨立路線：實作與重試統一走 dcq fallback 階梯；唯讀查詢用 `dcq ask <cwd> <問題>`，跨模型審查用 `dcq review <repo cwd>`，`task/SPEC.md`＋`scope.txt`＋`verify.sh` 契約用 `dcq contract <repo cwd>`。
-- ds-claude 開著時（per-agent 政策，`~/.config/ds-claude/policy.conf`），沒寫 model、Sonnet 級、Haiku 級子代理照 policy 的 `order.<難度>` 改派（目前 easy／mid／hard 都是 od），hook `subagent-redirect.sh` 會擋並給 `ds-dispatch.sh` 指令。`Explore`／`o-worker`／`Plan`／`reviewer` 例外，要留 Claude 子代理的在 prompt 加 `ds-keep`。
+- ds-claude 開著時（per-agent 政策，`~/.config/ds-claude/policy.conf`），沒寫 model、Sonnet 級、Haiku 級子代理照 policy 的 `order.<難度>` 改派（host 目前 easy／mid／hard 都是 devin），hook `subagent-redirect.sh` 會擋並給 `ds-dispatch.sh` 指令。`Explore`／`o-worker`／`Plan`／`reviewer` 例外，要留 Claude 子代理的在 prompt 加 `ds-keep`。
 - 含憑證、個資、LCT／CoinW 內容的不送外部 provider，主 session 自己做。codex 只接它專屬的執行位。
 
 ## 查哪裡
