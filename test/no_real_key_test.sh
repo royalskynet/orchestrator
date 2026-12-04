@@ -35,5 +35,17 @@ chk "對照：受控假 auth 會注入（測試咬得到）" "$([ "$(grep -c '^K
 ( unset OPENCODE_API_KEY; DC_FREE_MODEL=opencode-go/isolated-free "$DC" "$T/t.md" "$T/w" >/dev/null 2>&1 ); rc=$?
 chk "隔離：沒 key 時 dc 在派工前退出 rc=2" "$rc" 2
 chk "隔離：fake opencode 完全沒被呼叫" "$([ -s "$TRACE" ] && echo called || echo absent)" absent
+
+# 機械審計（issue #31）：除明示自含清單外，每支 shell test 都要 source env.sh。
+# 這樣新測試不會偷偷讀到真 XDG/auth/OPENCODE 環境；自含清單只收不碰外部模型 CLI 的靜態或本機單元測試。
+allow=' deep_lint_bang_test.sh delegate_guard_hooks_test.sh install_skill_test.sh o_delegate_test.sh oc_cli_only_test.sh wo_e_acceptance_test.sh wo_verify_stdin_test.sh '
+missing=''
+for f in test/*_test.sh; do
+  b="${f##*/}"
+  case "$allow" in *" $b "*) continue ;; esac
+  grep -Eq '^[[:space:]]*(\.|source)[[:space:]].*env\.sh' "$f" || missing="$missing $b"
+done
+chk "所有非自含測試都 source env.sh" "${missing:-none}" none
+
 [ "$fail" = 0 ] && echo PASS
 exit "$fail"
