@@ -147,9 +147,13 @@ const countDeny = (sid, key) => withLock(stFile(sid), (d) => {
   return { value: state, result };
 });
 
-const TEXT = (what) => `devin 模式（policy.conf order.default=devin）：主 session 只規劃與裁決，${what}要交給 devin-exec。\n` +
+const TEXT = (what, cwd) => `devin 模式（policy.conf order.default=devin）：主 session 只規劃與裁決，${what}要交給 devin-exec。\n` +
   '做法：先寫 task/SPEC.md、task/scope.txt、task/verify.sh，再 `bash <ds-claude>/scripts/ds-dispatch.sh <工作目錄> <easy|mid|hard>`（run_in_background）；一次性工單用 `--task <工單.md>`，唯讀問題用 `--ask "問題"`。\n' +
-  'Haiku 能 100% 勝任的單步小活：開 `model: haiku` 子代理做（子代理內不攔）。確實無法派（要即時上下文、碰憑證）：Bash 加 `# deguard:self <理由>`。同一 session 連擋 3 次後放行並記 overridden。';
+  'Haiku 能 100% 勝任的單步小活：開 `model: haiku` 子代理做（子代理內不攔）。確實無法派（要即時上下文、碰憑證）：Bash 加 `# deguard:self <理由>`。同一 session 連擋 3 次後放行並記 overridden。' +
+  (what.startsWith('用 Bash')
+    ? `\n相對路徑照 session cwd（${cwd || '/'}）解析，不追蹤指令內的 cd；寫入請改用絕對路徑。\n` +
+      '--task 工單格式見 ~/.claude/skills-archive/deep/SKILL.md「任務檔」段（驗收 fence 區塊＋fence 外「預期：」行＋「## 禁止」段）'
+    : '');
 
 // 回傳這條 Bash 寫到的、不屬於規劃路徑的東西；沒有就 null
 function bashWritesOutsidePlan(cmd, cwd) {
@@ -174,6 +178,7 @@ function bashWritesOutsidePlan(cmd, cwd) {
 }
 
 // Edit／Write 看目標路徑；Bash 看自我標註、寫非規劃路徑與禁區。主 session 與子代理共用這套判定。
+// ponytail: 不追蹤 cd、不解析路徑——regex 解析 shell 四輪審查找出多條繞道與錯誤指路（fixindex 12499）；保守誤擋、訊息只放靜態指引。要升級需真正的 shell lexer。
 function writeVerdict({ sid, tool, input = {}, cwd = '', logUnknown = false }) {
   let verdict = null;
   if (WRITE_TOOLS.has(tool)) {
@@ -209,7 +214,7 @@ export function devinDecision({ sid, tool, input = {}, cwd = '' }) {
     return null;
   }
   if (outcome === 'rescue') { log(`overridden\tdevin-mode\t${tool}`); return null; }
-  return { kind: 'gate', via: 'devin-mode', text: TEXT(verdict) };
+  return { kind: 'gate', via: 'devin-mode', text: TEXT(verdict, cwd) };
 }
 
 const SUB_TEXT = (agentType, model) => 'devin 模式下只有 Haiku 子代理可寫非規劃路徑。\n' +

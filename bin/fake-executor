@@ -10,6 +10,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$task" ] && [ -f "$task" ] || { echo "fake-executor: 找不到任務檔" >&2; exit 2; }
+pf="${FAKE_EXECUTOR_PIDFILE:-$(dirname "$task")/fake-executor.pids}"
 for a in $attach; do
   [ -f "$a" ] || continue
   echo "FAKE-ATTACH: $(basename "$a")"
@@ -48,7 +49,9 @@ case "$behavior" in
     ;;
   timeout)
     bash -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null 2>&1 &
-    echo $! > fake-child.pid
+    child=$!
+    echo "$child" > fake-child.pid
+    echo "$child" >> "$pf"
     while :; do sleep 1; done
     ;;
   repeat-fail)
@@ -89,7 +92,9 @@ T
     ;;
   crash)
     bash -c 'trap "" TERM; while :; do sleep 1; done' >/dev/null 2>&1 &
-    echo $! > fake-child.pid
+    child=$!
+    echo "$child" > fake-child.pid
+    echo "$child" >> "$pf"
     kill -KILL $$
     ;;
   m3seq)

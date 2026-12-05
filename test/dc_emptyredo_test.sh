@@ -86,4 +86,28 @@ DC_EMPTY_REDO=0 "$DC" "$T/t.md" "$T/w" > "$T/4.out" 2>&1; rc=$?
 chk "DC_EMPTY_REDO=0 → 只叫 1 次" "$(wc -l < "$T/calls" | tr -d ' ')" "1"
 chk "DC_EMPTY_REDO=0 → 驗收不過 rc!=0" "$([ "$rc" != 0 ] && echo yes || echo no)" "yes"
 
+# --- 5) devin 外部執行人：不套 opencode 空回合續做 ---------------------------
+# 回歸：既有未追蹤目錄 task/ 內新增檔案不會改變 git status --porcelain；devin 也不會
+# 寫 opencode session。若把 F3 套到 devin，第一輪明明有交付仍被誤判空轉、白跑第二輪。
+mkdir -p "$T/dv/repo/task" "$T/dv/bin"
+(cd "$T/dv/repo" && git init -q .)
+cat > "$T/dv/bin/devin" <<EOF2
+#!/bin/sh
+case "\$1" in models) echo swe-2-high ;; *) echo new > "$T/dv/repo/task/fix.md"; echo done ;; esac
+EOF2
+chmod +x "$T/dv/bin/devin"
+cat > "$T/dv/task.md" <<EOF2
+# 任務
+產生交付
+## 驗收
+\`\`\`bash
+test -f task/fix.md
+\`\`\`
+EOF2
+rm -f "$T/calls"
+DC_MODEL=devin/swe-2-high DEVIN_BIN="$T/dv/bin/devin" DEVIN_HEARTBEAT_S=1 "$DC" "$T/dv/task.md" "$T/dv/repo" > "$T/5.out" 2>&1; rc=$?
+chk "devin 有交付 → rc=0" "$rc" "0"
+chk "devin 不套空回合 → 只叫 1 次" "$(grep -c '^done$' "$T/5.out")" "1"
+! grep -q '空回合' "$T/5.out" || { echo "FAIL devin 有交付卻印空回合"; tail -12 "$T/5.out"; fail=1; }
+
 [ "$fail" -eq 0 ] && { echo "RESULT PASS"; exit 0; } || { echo "RESULT FAIL"; exit 1; }

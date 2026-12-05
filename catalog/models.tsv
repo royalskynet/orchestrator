@@ -33,6 +33,8 @@ free	opencode-run	opencode/hy4-flash-free	unverified	@opencode 推文 11-17	Zen 
 free	opencode-run	opencode/tidepool-alpha-free	removed	Zen /models 加掃 11-19	Zen 免費；自動新增，尚無實測；11-26 自動移出（Zen /models 加掃：上游無）		any
 free	opencode-run	opencode/jev-1.13-free	unverified	Zen /models 加掃 10-23	Zen 免費；自動新增，尚無實測；10-31 自動移出（Zen /models 加掃：上游無）；11-20 自動恢復（Zen /models 加掃）	jev-1.13-free	any
 free	opencode-run	opencode/seaglass-alpha-free	unverified	Zen /models 加掃 11-26	Zen 免費；自動新增，尚無實測	seaglass-alpha-free	any
+free	opencode-run	opencode/subq-savant-1.4-free	unverified	Zen /models 加掃 12-05	Zen 免費；自動新增，尚無實測	subq-savant-1.4-free	any
+free	opencode-run	opencode/tinsel-alpha-free	unverified	@opencode 推文 12-05	Zen 免費；自動新增，尚無實測	tinsel-alpha-free	any
 free	opencode-run	opencode-go/longcat-2.5-preview-free	removed	calllog 10396/11502	Go 免費（Go API 可直打）；OmniRoute go-free 首棒；10-23 自動移出（go-sync 週掃：上游無）		any
 free	opencode-run	opencode-go/step-5-preview-free	flaky	calllog 14/215	Go 免費		any
 free	opencode-run	opencode-go/beam-free	removed	gaps 12 跑 8 過，中位 71s（10-21）	Go 免費；樣本少；12-03 自動移出（go-sync 週掃：上游無）		any
@@ -102,7 +104,8 @@ free	gemini-cli	gemini（AI Studio key）	unverified	settings 有 API key	免費
 sub	claude-code	claude-fable-5-1／claude-opus-5-5／claude-sonnet-5-5／claude-haiku-5-5	ok	auth claude.ai pro	本 session 即是；子 agent 用 Agent 工具 model 參數		any
 sub	claude-code	claude-haiku-5-5	ok	claude -p 10-25 寫檔＋bash OK 4s（apiKeySource=none）	dcq Claude 層：bin/claude-exec，只在 DCQ_ORDER=sub（派os）最後兜底	claude/claude-haiku-5-5	any
 sub	codex	gpt-6.1-sol（預設）／gpt-6-sol／gpt-6-luna／gpt-6-astra	ok	auth ChatGPT	codex exec；codex 只接專屬執行位	codex/default	any
-sub	devin-cli	devin/swe-2-high	disabled	devin.ai/pricing：Pro／Max 含 Free use of SWE-2（2026-12-03）	SWE-2（禁用 2.1，使用者定）；只准派devin點名（DCQ_MODELS=devin），不進任何池；bin/devin-exec 只准此模型、不檢查價位	devin/swe-2-high	any
+sub	devin-cli	devin/swe-2-high	disabled	devin.ai/pricing：Pro／Max 含 Free use of SWE-2（2026-12-03）	SWE-2 預設（使用者定）；只准派devin點名（DCQ_MODELS=devin），不進任何池；bin/devin-exec 不檢查價位	devin/swe-2-high	any
+sub	devin-cli	devin/swe-2-1-high	disabled	devin models 顯示 Free（2026-12-04 查）；免費期至 2026-12-08 00:00 台灣	SWE-2.1：寬限期（~/.config/ds-claude/allow-swe-2-1-high.until）內可點名（DCQ_MODELS=devin21，過期自動降回 swe-2-high）；不進任何池	devin/swe-2-1-high	any
 sub	opencode-run	opencode-go/glm-5.3-flash	ok	calllog 3/3	Go 訂閱；實測 12s	opencode-go/glm-5.3-flash	any
 sub	opencode-run	opencode-go/deepseek-v4.1-flash	ok	calllog 30/30	Go 訂閱；20s	opencode-go/deepseek-v4.1-flash	any
 sub	opencode-run	opencode-go/deepseek-v4-pro	unverified	Go 上游清單	Go 訂閱；24s（10-03 單測）	opencode-go/deepseek-v4-pro	any
@@ -127,6 +130,8 @@ sub	opencode-run	opencode-go/text-embedding-3-small	unverified	go-sync 週掃 11
 sub	opencode-run	opencode-go/beam-contributor	unverified	go-sync 週掃 12-03	Go 訂閱；自動新增，尚無實測	opencode-go/beam-contributor	any
 sub	opencode-run	opencode-go/hy4-flash	unverified	go-sync 週掃 12-03	Go 訂閱；自動新增，尚無實測	opencode-go/hy4-flash	any
 sub	opencode-run	opencode-go/step-5	unverified	go-sync 週掃 12-03	Go 訂閱；自動新增，尚無實測	opencode-go/step-5	any
+sub	opencode-run	opencode-go/glm-5.4	unverified	go-sync 週掃 12-04	Go 訂閱；自動新增，尚無實測	opencode-go/glm-5.4	any
+sub	opencode-run	opencode-go/minimax-m4	unverified	go-sync 週掃 12-04	Go 訂閱；自動新增，尚無實測	opencode-go/minimax-m4	any
 sub	omniroute	opencode-go/step-5-preview	ok	calllog 1/1	Go 訂閱		any
 api	opencode-run	opencode/<Zen 付費 80+ 個>	unverified	opencode models	扣 Zen 餘額：Claude／GPT-5～6.1／Gemini 3.x／Grok／Kimi／Qwen3.8-max 等		any
 api	omniroute	openai/*（OpenAI 連線）	unverified	calllog 只有 connection-test	Hermes 語音用 whisper-1／gpt-4o-mini-tts；按量計費		any

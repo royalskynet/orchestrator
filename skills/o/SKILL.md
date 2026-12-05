@@ -1,6 +1,6 @@
 ---
 name: o
-description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行人（dc 單張、dcq 佇列＋多層 fallback），完工由 wo-verify 機械判定。說「派o」「派 o」「派工」時用；「派of」＝只用免費、「派os」＝訂閱優先、「派od」＝DeepSeek flash：Zen 免費版先、Go 訂閱版墊底（devin 之前的預設，現為備援）、「派devin」＝只叫 Devin CLI swe-2-high（SWE-2，禁用 2.1；Devin Pro／Max 訂閱內含免費，Free mode 並發 Pro 2／Max 4）、「派o <模型名>」＝該模型先派（舊稱派dr／派drf／派drs 同義）。
+description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行人（dc 單張、dcq 佇列＋多層 fallback），完工由 wo-verify 機械判定。說「派o」「派 o」「派工」時用；「派of」＝只用免費、「派os」＝訂閱優先、「派od」＝DeepSeek flash：Zen 免費版先、Go 訂閱版墊底（devin 之前的預設，現為備援）、「派devin」＝Devin CLI：2.1 免費寬限期內用 swe-2-1-high，過期自動降回 swe-2-high（Devin Pro／Max 訂閱內含免費，Free mode 並發 Pro 2／Max 4）；寬限內要 swe-2 點全名 devin/swe-2-high、「派o <模型名>」＝該模型先派（舊稱派dr／派drf／派drs 同義）。
 ---
 
 
@@ -28,7 +28,8 @@ description: Orchestrator：把工單派給本機免費／訂閱 LLM 當執行�
 | 派o／派工／派of | `free` | 只用免費的層，全敗就失敗，不升訂閱。dcq 沒帶環境變數時的順序 |
 | 派os | `sub` | 訂閱先，用盡回免費，API 墊底 |
 | 派od | （不用）| `DCQ_MODELS=od dcq add …`：dcq 展開成 `deepseek-v4.1-flash-free`（Zen 免費）→ `opencode-go/deepseek-v4.1-flash`，免費過了就不碰訂閱，全敗不換層。Go 免費模型（`opencode-go/*-free`）不放進 od（2026-11-30 使用者定）。換清單設 `DCQ_OD_CHAIN`；od 鏈有准入閘：只准免費或 DeepSeek flash。備援派法 |
-| 派devin | （不用）| `DCQ_MODELS=devin dcq add …`：只叫 `devin/swe-2-high`（`bin/devin-exec`：bypass 權限、無人可確認前言、心跳、逾時 1200s；沒改檔判 NOCHANGE／ASKED 失敗；啟動前用 `devin models` 驗價位（Free 或 $0.5／$2.5），漲價或查價失敗即拒絕，需手動改派 od）。單模型不換層；單張逾時 1200s，工單驗收要在時限內跑得完。清冊列 status=disabled，只能點名。2026-12-03 使用者定為 host 預設 |
+| 派devin | （不用）| `DCQ_MODELS=devin dcq add …`：只叫 `devin/swe-2-high`（`bin/devin-exec`：bypass 權限、無人可確認前言、心跳、逾時 1200s；沒改檔判 NOCHANGE／ASKED 失敗；不檢查價位）。單模型不換層；單張逾時 1200s，工單驗收要在時限內跑得完。清冊列 status=disabled，只能點名。2026-12-03 使用者定為 host 預設 |
+| 寬限機制 | （不用）| `~/.config/ds-claude/allow-swe-2-1-high.until`（epoch 秒）＝2.1 免費期寬限，目前 2026-12-08 00:00 台灣，要延長就改這個檔。寬限內 `DCQ_MODELS=devin` 展開 swe-2-1-high，過期自動降回 swe-2-high；devin-exec 對直名 2.1 也照寬限拒絕。寬限內強制 swe-2：點全名 `devin/swe-2-high`。2026-12-04 使用者定 |
 
 `default`／`foo`／`oo` 只留內部相容舊工單，不再是公開派法。`DCQ_ORDER` 沒給時預設 `free`。
 

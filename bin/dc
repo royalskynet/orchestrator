@@ -347,7 +347,15 @@ if [ "$t" != free ]; then
   ST="$BL/.billing-tg-last"; now=$(date +%s); n=$(wc -l < "$BL/billing.tsv" | tr -d ' ')
   last=$(stat -c %Y "$ST" 2>/dev/null || stat -f %m "$ST" 2>/dev/null || echo 0)
   # DC_TG_MUTE：常態使用的訂閱模型只落帳不發 TG（11-07 使用者：deepseek flash 天天用，通知是噪音）；空字串＝全部照發
-  _mute=0; for _x in ${DC_TG_MUTE-opencode-go/deepseek-v4.1-flash}; do [ "$_x" = "$m" ] && _mute=1; done
+  # 預設靜音 devin/swe-2-high；swe-2-1-high 只在免費寬限檔有效期內靜音，過期照警示（同 devin-exec 的放行條件）。
+  if [ -z "${DC_TG_MUTE+x}" ]; then
+    _mute_list="opencode-go/deepseek-v4.1-flash devin/swe-2-high"
+    _allow21="$HOME/.config/ds-claude/allow-swe-2-1-high.until"
+    [ "$m" = devin/swe-2-1-high ] && [ -r "$_allow21" ] && [ "$(date +%s)" -lt "$(cat "$_allow21" 2>/dev/null || echo 0)" ] && _mute_list="$_mute_list devin/swe-2-1-high"
+  else
+    _mute_list="$DC_TG_MUTE"
+  fi
+  _mute=0; for _x in $_mute_list; do [ "$_x" = "$m" ] && _mute=1; done
   # 工單內有獨立一行 <!-- dc:billing-quiet -->：只落帳不發 TG（11-07 使用者：Mythos 派的單是例外）。
   # 標記寫在工單內容裡，因為 dcq 會把工單複製進 worktree，路徑和呼叫端 env 都帶不到這裡
   grep -qx '<!-- dc:billing-quiet -->' "$f" 2>/dev/null && _mute=1
@@ -640,7 +648,11 @@ dc_tool_count() {
     || echo 0
 }
 # 空回合（F3）：exit 0、工作區無改動、session 無工具呼叫（opencode #55378）。
+# 只適用 opencode run：claude/codex/devin 是外部執行殼，不會寫 opencode session；
+# devin-exec 另有自己的內容指紋 NOCHANGE 判定。git status 也看不見既有未追蹤目錄內的新檔，
+# 外部執行人若寫進這種目錄會被誤判空轉並白跑第二輪。
 empty_turn() {
+  [ "${ocrun[*]}" = "opencode run" ] || return 1
   [ "$rl" = 0 ] && [ "$rc" = 0 ] || return 1
   if git -C "$d" rev-parse --git-dir >/dev/null 2>&1; then
     [ "$(git -C "$d" status --porcelain 2>/dev/null)" = "$self_before" ] || return 1

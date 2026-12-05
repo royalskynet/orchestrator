@@ -3,9 +3,9 @@
 set -u
 . "$(dirname "$0")/env.sh"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d)"; trap 'k="$(cat "$FAKE_EXECUTOR_PIDFILE" 2>/dev/null)"; rm -rf "$T"; for p in $k; do kill -9 "$p" 2>/dev/null; done' EXIT
 export DC_TEST_MODE=fake-only
-export DC_BIN="$T/bin" DC_NEGCTL=0 DC_VERIFY_K=1 DCQ_HOME="$T/q" XDG_CONFIG_HOME="$T/cfg"
+export DC_BIN="$T/bin" DC_NEGCTL=0 DC_VERIFY_K=1 DCQ_HOME="$T/q" XDG_CONFIG_HOME="$T/cfg" FAKE_EXECUTOR_PIDFILE="$T/fake-executor.pids"
 export DCQ_MODELS=od DCQ_WORKTREE=0 DCQ_STALL_S=3 DCQ_JOB_MAX=9 DCQ_ATTEMPT_MAX=5 DCQ_POLL_S=1 DCQ_KILL_GRACE=1 DCQ_FAIL_TG_EVERY=0
 mkdir -p "$T/bin"
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/deep-lint"; chmod +x "$T/bin/deep-lint"

@@ -83,9 +83,20 @@ if [ "${DC_TEST_MODE:-}" = fake-only ]; then
   _fm=""; for _m in ${DCQ_MODELS:-}; do case "$_m" in fake|fake/*) _fm="$_fm${_fm:+ }$_m" ;; esac; done
   export DCQ_MODELS="${_fm:-fake/test}"; unset _fm
 fi
-# 派devin 別名（2026-12-03）：DCQ_MODELS=devin 只叫 Devin CLI 的 swe-2-high（SWE-2，禁用 2.1；不檢查價位）。
+# 派devin 別名（2026-12-03）：DCQ_MODELS=devin 只叫 Devin CLI 的 swe-2-high（SWE-2；不檢查價位）。
 # 單模型、不換層；模型固定，不可換。清冊列 status=disabled，不進任何池，只能點名。
-[ "${DCQ_MODELS:-}" = devin ] && { export DCQ_MODELS="devin/swe-2-high"; export DCQ_ORDER="${DCQ_ORDER:-sub}"; }
+# devin／devin21（2026-12-04）：~/.config/ds-claude/allow-swe-2-1-high.until 寬限（2.1 免費期，epoch 秒）內展開 swe-2-1-high，過期或無檔降回 swe-2-high。
+if [ "${DCQ_MODELS:-}" = devin ] || [ "${DCQ_MODELS:-}" = devin21 ]; then
+  # 2026-12-04 使用者定：寬限（2.1 免費期）內預設就是 swe-2-1-high，過期自動降回 swe-2-high，不用手動切。
+  # 要在寬限內強制用 swe-2：直接點全名 DCQ_MODELS=devin/swe-2-high（不經此別名）。
+  a21="$HOME/.config/ds-claude/allow-swe-2-1-high.until"
+  if [ -r "$a21" ] && [ "$(date +%s)" -lt "$(cat "$a21" 2>/dev/null || echo 0)" ]; then
+    export DCQ_MODELS="devin/swe-2-1-high"
+  else
+    export DCQ_MODELS="devin/swe-2-high"
+  fi
+  export DCQ_ORDER="${DCQ_ORDER:-sub}"
+fi
 if [ "${DCQ_MODELS:-}" = od ]; then
   DCQ_OD_REQUESTED=1
   export DCQ_MODELS="${DCQ_OD_CHAIN:-deepseek-v4.1-flash-free opencode-go/deepseek-v4.1-flash}"
@@ -1023,13 +1034,25 @@ pool_alert() {
 # hpush 限流 DCQ_PAID_TG_EVERY 秒（預設 600）。戳記內容是時間戳，stat 那套在 linux_stat_test 會炸，直接讀檔。
 paid_alert() {  # $1=id $2=task $3=核准可用的池
   local id="$1" task="$2" avail="$3" st="$Q/logs/.paid-tg-last" now last msg
+  mkdir -p "$Q/logs"
   now=$(date +%s); last=$(cat "$st" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
   [ $((now - last)) -lt "${DCQ_PAID_TG_EVERY:-600}" ] && return 0
-  msg="[系統/額度] dcq 進訂閱層（付費額度）：$(basename "$task")　核准可用：${avail:-（無——全被 DCQ_PAID_OK 擋下）}"
-  [ -n "$PAID_HELD" ] && msg="${msg}　擋下未核准：${PAID_HELD}（放行：DCQ_PAID_OK=all，或逐單 DCQ_MODELS 指定）"
+  if [ -n "$avail" ]; then
+    msg="[系統/額度] dcq 進訂閱層（付費額度）：$(basename "$task")　核准可用：${avail}"
+  else
+    msg="[系統/額度] dcq 訂閱候補全被擋下（尚未進訂閱層）：$(basename "$task")　核准可用：（無——全被 DCQ_PAID_OK 擋下）"
+  fi
+  [ -n "$PAID_HELD" ] && {
+    local held_n held_head held_more
+    held_n=$(printf '%s\n' $PAID_HELD | sed '/^$/d' | wc -l | tr -d ' ')
+    held_head=$(printf '%s\n' $PAID_HELD | sed '/^$/d' | head -3 | tr '\n' ' ')
+    held_more=""; [ "$held_n" -gt 3 ] 2>/dev/null && held_more="…"
+    msg="${msg}　擋下未核准 ${held_n} 隻：${held_head}${held_more}（放行：DCQ_PAID_OK=all，或逐單 DCQ_MODELS 指定；完整名單見 logs/paid-held.tsv）"
+    printf '%s\t%s\t%s\n' "$(date +%F_%T)" "$id" "$PAID_HELD" >> "$Q/logs/paid-held.tsv"
+  }
   echo "dcq[$id] ${msg}" >&2
-  mkdir -p "$Q/logs"; echo "$now" > "$st"
+  echo "$now" > "$st"
   { [ "${DC_PUSH:-}" = 1 ] || [ "$Q" = "$HOME/.dcq" ]; } && command -v hpush >/dev/null && { hpush "${msg}　id=${id}" >/dev/null 2>&1 & }
   return 0
 }
@@ -1050,7 +1073,7 @@ oc_patch() {
     p="$(prov_of "$m")"; k="${m#*/}"
     case "$p" in
       kilo) jq -n --arg k "$k" '{provider:{kilo:{npm:"@ai-sdk/openai-compatible",name:"Kilo Gateway",options:{baseURL:"https://api.kilo.ai/api/gateway/v1"},models:{($k):{}}}}}' ;;
-      omniroute) jq -n --arg k "$k" '{provider:{omniroute:{npm:"@ai-sdk/openai-compatible",name:"OmniRoute",options:{baseURL:"http://<OmniRoute 主機>:20128/v1",apiKey:"{env:OMNIROUTE_API_KEY}"},models:{($k):{}}}}}' ;;
+      omniroute) jq -n --arg k "$k" '{provider:{omniroute:{npm:"@ai-sdk/openai-compatible",name:"OmniRoute",options:{baseURL:"http://127.0.0.1:4001/v1",apiKey:"{env:OMNIROUTE_API_KEY}"},models:{($k):{}}}}}' ;;
       nvidia) jq -n --arg k "$k" '{provider:{nvidia:{npm:"@ai-sdk/openai-compatible",name:"NVIDIA NIM",options:{baseURL:"https://integrate.api.nvidia.com/v1",apiKey:"{env:NVIDIA_API_KEY}",chunkTimeout:120000},models:{($k):{}}}}}' ;;
       # openrouter／groq 是 opencode 內建 provider，只缺 key 與 models 宣告（oc_declared 要求 models 有列）
       openrouter|groq)
@@ -1169,6 +1192,20 @@ cmd_add() {
   [ -f "$task" ] || die "task 檔不存在：$task"
   [ -d "$cwd" ] || die "cwd 不存在：$cwd"
   cwd="$(cd "$cwd" && pwd)"
+
+  # 磁碟水位擋入列：資料區剩餘 < DCQ_MIN_FREE_GIB（GiB，預設 10，0＝完全不查）就拒絕。
+  # 快照與 pending 都寫在資料區，空間不夠先入列只會死在半路（2026-12-03 磁碟曾掉到 484MiB 派工失敗）。
+  local _minfree="${DCQ_MIN_FREE_GIB:-10}"
+  case "$_minfree" in ''|*[!0-9.]*) die "dcq add：DCQ_MIN_FREE_GIB 必須是非負數：$_minfree" ;; esac
+  if [ "$_minfree" != "0" ]; then
+    local _avail; _avail="$(df -k /System/Volumes/Data 2>/dev/null | awk 'NR==2{print $4}')"
+    if [ -z "$_avail" ]; then
+      echo "dcq: ⚠ 查不到 /System/Volumes/Data 剩餘空間，略過磁碟檢查" >&2
+    elif awk -v a="$_avail" -v m="$_minfree" 'BEGIN{exit !(a/1048576<m)}'; then
+      die "dcq add：磁碟剩餘 $(awk -v a="$_avail" 'BEGIN{printf "%.1f",a/1048576}')GiB 低於下限 ${_minfree}GiB，拒絕入列"
+    fi
+  fi
+
   pool_alert
 
   # 准入閘：沒有可跑的驗收區塊的工單不該佔 slot。用 dc 自己的閘，不另寫一套。
@@ -1472,7 +1509,7 @@ watch_oc() {
   # setsid：worker 自成 process group（pgid=pid）。root 暴斃時子程序被 reparent 會脫離父子樹，
   # 但 pgid 跟著走，事後 kill -KILL -pgid 仍點得到（crash 孤兒 race 的正解）。
   ctxm="$(sed -n 's/^CTXMODE=//p' "$Q/running/$id.job" 2>/dev/null)"
-  python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' env DC_FREE_MODEL="$model" DC_LOCK_HELD=1 DC_HANDOFF_TEXT="$handoff_text" DC_CTXMODE="$ctxm" dc "$task" "$cwd" > "$out" 2>&1 &
+  python3 -c 'import os,sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' env DC_FREE_MODEL="$model" DC_LOCK_HELD=1 DC_HANDOFF_TEXT="$handoff_text" DC_CTXMODE="$ctxm" DC_ORIG_TASK="$(sed -n 's/^ORIG_TASK=//p' "$Q/running/$id.job" 2>/dev/null)" dc "$task" "$cwd" > "$out" 2>&1 &
   pid=$!
   echo "$pid" > "$Q/running/$id.pid"
   # 行程樹快照：root 一死子程序就被 reparent，事後 pgrep -P 抓不到（crash 孤兒 race）。
@@ -1919,7 +1956,7 @@ run_job() {
           zero=1; paid=1; pool="$zero_pool"; tried=""
           echo "dcq[$id] 兜底層用盡（${pick%% *}），fallback 冷宮（0 PASS 的免費模型）：${zero_pool}" >&2; continue
         fi
-        if [ "$sub" = 0 ] && [ -z "$paid_pool" ] && [ -n "$PAID_HELD" ] && { [ "$order" = default ] || [ "$order" = sub ]; }; then
+        if [ "$sub" = 0 ] && [ -z "$jm" ] && [ -z "$paid_pool" ] && [ -n "$PAID_HELD" ] && { [ "$order" = default ] || [ "$order" = sub ]; }; then
           # 白名單把訂閱層擋光了：不進場也要告知——這張單「本可用付費模型救」，批准後重派才有救
           # （foo/free/oo 本就刻意不碰付費，不報）
           sub=1; paid_alert "$id" "$task" ""
@@ -2149,7 +2186,7 @@ fail_loud() {  # $1=id $2=task $3=order $4=rc $5=試過幾模型 $6=VERIFY_RUNS
   case "$vr" in
     ''|*[!0-9]*) vr=0 ;;
   esac
-  if [ "$vr" -gt 0 ]; then why="有 ${vr} 次交件但驗收未過"; else why="全死在上游／卡住，沒有模型真的交件"; fi
+  if [ "$vr" -gt 0 ]; then why="有 ${vr} 次進驗收但未過"; else why="沒有進入驗收（上游失敗／卡住／逾時；不代表沒有交付物）"; fi
   bl="$Q/logs"; mkdir -p "$bl"
   printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%F %T')" "$id" "$order" "$rc" "$vr" "$(basename "$task")" >> "$bl/fail.tsv"
   # P3-3 診斷包（codex 收尾：改名 diagnosis，不宣稱可重播）：失敗工單保留 pin/task 快照/
@@ -2169,7 +2206,8 @@ fail_loud() {  # $1=id $2=task $3=order $4=rc $5=試過幾模型 $6=VERIFY_RUNS
     fi
     git -C "$(dirname "$(readlink -f "$0")")/.." rev-parse --short HEAD 2>/dev/null > "$rps/harness-commit" || true
     printf 'schema=1\nts=%s\trc=%s\n' "$(date +%F_%T)" "$rc" > "$rps/verdict" 2>/dev/null
-    chmod 700 "$rps" 2>/dev/null; chmod 600 "$rps"/* 2>/dev/null
+    find "$rps" -type d -exec chmod 700 {} + 2>/dev/null
+    find "$rps" -type f -exec chmod 600 {} + 2>/dev/null
     if mv "$rps" "$rp" 2>/dev/null; then : > "$rp/complete" 2>/dev/null; else echo "dcq[$id] 診斷包保存失敗（不影響工單結案）" >&2; rm -rf "$rps"; fi
   fi
   msg="[系統/dcq] 工單失敗：$(basename "$task")（order=${order}，rc=${rc}，試 ${n} 模型，${why}）id=${id}"
@@ -2490,7 +2528,7 @@ try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except OSError:
     sys.stderr.write("dcq: 已有 runner 在跑（flock 持有中）\n")
-    sys.exit(42)
+    sys.exit(2)
 os.set_inheritable(fd, True)
 os.execvp(sys.argv[2], sys.argv[2:])
 ' "$Q/.runner.lock" "$0" run ${JOBS:+-j "$JOBS"}
@@ -2758,6 +2796,7 @@ cmd_wait() {
       fi
     else
       for id in ${ids[@]+"${ids[@]}"}; do
+        [ -e "$Q/done/$id.job" ] || [ -e "$Q/failed/$id.job" ] || [ -e "$Q/pending/$id.job" ] || [ -e "$Q/running/$id.job" ] || continue
         [ "$(job_result "$id")" = WAIT ] && left=1
       done
     fi
@@ -2917,7 +2956,7 @@ O（Orchestrator，repo dispatch-router）＝派工智慧路由。
 ■ 派法（DCQ_ORDER，入列時寫進工單）
   派o/of free（預設）    只走免費的層（opencode free／freepool／懲罰／兜底／冷宮），全敗就失敗，不升訂閱
   派os   sub              訂閱層先，用盡回 opencode free → freepool → …，再 CLI 訂閱層（codex → claude），API 墊底
-  派devin 指定模型         DCQ_MODELS=devin dcq add …：只叫 Devin CLI swe-2-high（SWE-2；bin/devin-exec 只准 swe-2-high、不檢查價位、判 NOCHANGE／ASKED），單模型不換層
+  派devin 指定模型         DCQ_MODELS=devin dcq add …：只叫 Devin CLI swe-2-high（SWE-2；bin/devin-exec 不檢查價位、判 NOCHANGE／ASKED），單模型不換層。寬限期（allow-swe-2-1-high.until）內預設即 swe-2-1-high，過期自動降回 swe-2-high；寬限內要 swe-2 就點全名 devin/swe-2-high
   派od   指定模型          DCQ_MODELS=od dcq add …：Zen 免費 deepseek-v4.1-flash-free → opencode-go/deepseek-v4.1-flash，全敗不換層（清單：DCQ_OD_CHAIN）；
                           od 鏈有准入閘：只准清冊免費模型或 DeepSeek flash，混入其他付費／未知模型即拒絕
 

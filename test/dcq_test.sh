@@ -246,7 +246,7 @@ chk "兜底過關" "$(ls "$DCQ_HOME"/done/ 2>/dev/null | wc -l | tr -d ' ')" "1"
 # 11e) 2026-10-22：第 2 輪只重試上游失敗的；驗收沒過的模型不再跑第二次（wo-r1：minimax 連跑 245s＋1021s）
 dcq clear >/dev/null; rm -rf "$DCQ_HOME/.health"/*; : > "$TRACE"
 mk vf2 "$T/wb"
-DCQ_MODELS="m1 m2" DCQ_POOL_PAID="go/px" DCQ_FREE_ROUNDS=2 DCQ_ALLOWED_FAILS=99 dcq run -j 1 >"$T/vf2.out" 2>&1
+DCQ_REPAIR=0 DCQ_MODELS="m1 m2" DCQ_POOL_PAID="go/px" DCQ_FREE_ROUNDS=2 DCQ_ALLOWED_FAILS=99 dcq run -j 1 >"$T/vf2.out" 2>&1
 chk "驗收沒過的不進第 2 輪" "$(grep -c '^IN vf2 .* m[12] ' "$TRACE")" "2"
 chk "沒印第 2 輪重試" "$(grep -c '免費層第 2 輪重試' "$T/vf2.out")" "0"
 # 11f) 冷宮（0 PASS 的免費模型）排在兜底層之後、訂閱層之前（2026-10-22 使用者定）
@@ -335,7 +335,7 @@ chk "全死在上游 VERIFY_RUNS=0" "$(grep -h '^VERIFY_RUNS=' "$DCQ_HOME"/faile
 # 15c) 有交件但驗收不過：每次嘗試都跑到 dc 的驗收 → VERIFY_RUNS＝嘗試數（呼叫端據此判驗收失敗，不是基礎設施失敗）
 dcq clear >/dev/null; rm -rf "$DCQ_HOME/.health"/*; : > "$TRACE"
 mk vf1 "$T/wb"
-DCQ_MODELS="m1 m2" DCQ_POOL_PAID="" DCQ_ALLOWED_FAILS=99 dcq run -j 1 >"$T/vf.out" 2>&1
+DCQ_REPAIR=0 DCQ_MODELS="m1 m2" DCQ_POOL_PAID="" DCQ_ALLOWED_FAILS=99 dcq run -j 1 >"$T/vf.out" 2>&1
 chk "驗收失敗 VERIFY_RUNS=2" "$(grep -h '^VERIFY_RUNS=' "$DCQ_HOME"/failed/*.job)" "VERIFY_RUNS=2"
 
 # 16) .out 權限與遮罩（issue #5）：600 空檔先建、跑完遮罩掉假憑證、過期刪、既存 644 收成 600
@@ -365,8 +365,9 @@ rm -f "$DCQ_HOME/running/x.job" "$DCQ_HOME/running/x.pid"
 
 # 18) 活著的 runner 在跑時第二個 run 要被拒：否則孤兒回收會搶走它正在跑的 job
 dcq clear >/dev/null
-sleep 60 & live=$!
-echo "$live" > "$DCQ_HOME/.runner.pid"
+flock_ready="$T/flock-ready"
+python3 -c 'import fcntl,os,sys,time; fd=os.open(sys.argv[1],os.O_CREAT|os.O_RDWR,0o600); fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB); open(sys.argv[2],"w").close(); time.sleep(20)' "$DCQ_HOME/.runner.lock" "$flock_ready" >/dev/null 2>&1 & live=$!
+for _ in $(seq 1 50); do [ -e "$flock_ready" ] && break; sleep 0.1; done
 mk a9 "$T/wa"
 rc=0; DCQ_MODELS="m1" dcq run -j 1 >"$T/dup.out" 2>&1 || rc=$?
 chk "第二個 runner 被拒 rc=2" "$rc" "2"
@@ -398,12 +399,16 @@ dcq clear >/dev/null
 mk a11 "$T/wa"; mk bad2 "$T/wb"
 ida="$(basename "$(ls "$DCQ_HOME"/pending/*.job | head -1)" .job)"
 DCQ_MODELS="m1" dcq run -j 2 >/dev/null 2>&1 &
+wrn=$!
 rc=0; out="$(dcq wait --timeout 60)" || rc=$?
 chk "wait 無 id：有 failed 回 rc=1" "$rc" "1"
 rc=0; dcq wait "$ida" >/dev/null || rc=$?
 echo "$ida" | grep -q a11 && chk "wait 指定通過的 id 回 0" "$rc" "0"
 rc=0; dcq wait nope-id >/dev/null || rc=$?
 chk "wait 不存在的 id 回 1" "$rc" "1"
+# 佇列一空就先等上一個 runner 收工；否則 slow9 會被它撿走，runner flock 繼續佔住，
+# 後面幾個同步 dcq run 全被互斥擋下（測試隔離問題，不是佇列行為）。
+wait "$wrn" 2>/dev/null
 mk slow9 "$T/wa"
 rc=0; dcq wait --timeout 1 >/dev/null 2>&1 || rc=$?
 chk "wait 逾時回 124" "$rc" "124"
@@ -493,6 +498,14 @@ DC_PUSH=1 DCQ_PAID_TG_EVERY=0 DCQ_PAID_OK="" DCQ_MODELS="m1" DCQ_POOL_PAID="open
 chk "28c 空白名單 flash 也不跑" "$(grep -c '^IN up5 .* opencode-go/deepseek-v4.1-flash ' "$TRACE")" "0"
 chk "28c 空白名單 go/px 不跑" "$(grep -c '^IN up5 .* go/px ' "$TRACE")" "0"
 chk "28c 仍有全被擋下警報" "$(grep -c '全被' "$HPUSH_TRACE")" "1"
+# 28d) 逐單指定模型不換層：即使 ORDER=sub＋訂閱候補全被白名單擋下，也不發「進訂閱層」誤報（wo-E3 洗版根因）
+dcq clear >/dev/null; rm -rf "$DCQ_HOME/.health"/*; : > "$TRACE"; : > "$HPUSH_TRACE"; rm -f "$DCQ_HOME/logs/.paid-tg-last"
+printf '# upx\n' > "$T/upx.md"
+( unset DCQ_PAID_OK; DCQ_MODELS=devin/swe-2-high DCQ_ORDER=sub dcq add "$T/upx.md" "$T/wb" >/dev/null 2>&1 )
+( unset DCQ_PAID_OK; DC_PUSH=1 DCQ_PAID_TG_EVERY=0 DCQ_POOL_PAID="go/px" DCQ_FREE_ROUNDS=2 DCQ_ALLOWED_FAILS=99 dcq run -j 1 ) >"$T/pgjm.out" 2>&1
+chk "28d 指定 devin 模型有跑" "$(grep -c '^IN upx .* devin/swe-2-high ' "$TRACE")" "2"
+chk "28d 指定模型不進訂閱候補" "$(grep -c '^IN upx .* go/px ' "$TRACE")" "0"
+chk "28d 不發進訂閱層誤報" "$(grep -c '進訂閱層' "$HPUSH_TRACE")" "0"
 dcq clear >/dev/null
 
 [ ! -s "$T/unexpected-push" ] && echo "PASS 無人再叫 openbot-handoff" || { echo "FAIL 有程式還在叫 openbot-handoff：$(head -2 "$T/unexpected-push" 2>/dev/null)"; fail=1; }

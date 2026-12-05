@@ -201,4 +201,16 @@ assert.equal(run({ agent_id: 'a1' }), '', '預設 shadow，不擋（端到端）
   assert.equal(hookSub('e2e', 'opus1', 'general-purpose', 'Edit', editSrc), '', 'order=od 時 enforce 不擋');
   setPolicy('order.default=devin\n');
 }
+{ const s = sid();   // W1 第 5 輪：cd 後寫相對檔仍 fail-closed 誤擋；Bash deny 訊息只放靜態指引
+  const r = d(s, 'Bash', { command: 'cd /tmp/x && echo hi > out.log' });
+  assert.ok(denied(r), 'cd 後寫相對檔仍被擋');
+  const t = r.text;
+  assert.ok(t.includes('session cwd（/work/repo）'), '訊息帶 session cwd');
+  assert.ok(t.includes('不追蹤'), '訊息說明不追蹤指令內的 cd');
+  assert.ok(t.includes('絕對路徑'), '訊息指引改用絕對路徑');
+  assert.ok(t.includes('skills-archive/deep/SKILL.md'), '訊息給 --task 工單格式指標');
+  assert.ok(!t.includes('解析後的寫入目標'), '訊息不含解析後的寫入目標');
+  const e = d(sid(), 'Edit', { file_path: '/work/repo/src/a.js' });
+  assert.ok(e?.text && !e.text.includes('session cwd'), '非 Bash 的 deny 不加靜態指引');
+}
 console.log('ALL PASS');
