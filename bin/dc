@@ -347,11 +347,9 @@ if [ "$t" != free ]; then
   ST="$BL/.billing-tg-last"; now=$(date +%s); n=$(wc -l < "$BL/billing.tsv" | tr -d ' ')
   last=$(stat -c %Y "$ST" 2>/dev/null || stat -f %m "$ST" 2>/dev/null || echo 0)
   # DC_TG_MUTE：常態使用的訂閱模型只落帳不發 TG（11-07 使用者：deepseek flash 天天用，通知是噪音）；空字串＝全部照發
-  # 預設靜音 devin/swe-2-high；swe-2-1-high 只在免費寬限檔有效期內靜音，過期照警示（同 devin-exec 的放行條件）。
+  # 預設靜音 devin/swe-2-high 與 devin/swe-2-1-high（常態使用的訂閱模型）。
   if [ -z "${DC_TG_MUTE+x}" ]; then
-    _mute_list="opencode-go/deepseek-v4.1-flash devin/swe-2-high"
-    _allow21="$HOME/.config/ds-claude/allow-swe-2-1-high.until"
-    [ "$m" = devin/swe-2-1-high ] && [ -r "$_allow21" ] && [ "$(date +%s)" -lt "$(cat "$_allow21" 2>/dev/null || echo 0)" ] && _mute_list="$_mute_list devin/swe-2-1-high"
+    _mute_list="opencode-go/deepseek-v4.1-flash devin/swe-2-high devin/swe-2-1-high"
   else
     _mute_list="$DC_TG_MUTE"
   fi

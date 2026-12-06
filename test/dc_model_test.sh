@@ -73,14 +73,13 @@ printf '#!/bin/sh\necho "hpush $*" >> "%s/push"\n' "$T" > "$T/bin/hpush"; printf
 chk "deepseek flash 預設靜音"               "$(try DC_FREE_MODEL=opencode-go/deepseek-v4.1-flash)" ran:-
 chk "靜音模型照樣落帳"                      "$(grep -c "sub	opencode-go/deepseek-v4.1-flash" "$T/q/logs/billing.tsv")" 1
 chk "DC_TG_MUTE= 空字串恢復警示"            "$(try DC_TG_MUTE= DC_FREE_MODEL=opencode-go/deepseek-v4.1-flash)" ran:sub
-mkdir -p "$T/home/.config/ds-claude"; echo $(( $(date +%s) + 3600 )) > "$T/home/.config/ds-claude/allow-swe-2-1-high.until"
+mkdir -p "$T/home/.config/ds-claude"
 chk "devin swe-2 預設靜音"                  "$(try HOME="$T/home" DC_FREE_MODEL=devin/swe-2-high)" ran:-
 chk "devin swe-2 靜音仍落帳"                "$(grep -c "sub	devin/swe-2-high" "$T/q/logs/billing.tsv")" 1
-chk "devin swe-2-1 寬限模型預設靜音"        "$(try HOME="$T/home" DC_FREE_MODEL=devin/swe-2-1-high)" ran:-
+chk "devin swe-2-1 預設靜音"                "$(try HOME="$T/home" DC_FREE_MODEL=devin/swe-2-1-high)" ran:-
 chk "devin swe-2-1 靜音仍落帳"              "$(grep -c "sub	devin/swe-2-1-high" "$T/q/logs/billing.tsv")" 1
 echo 1 > "$T/home/.config/ds-claude/allow-swe-2-1-high.until"
-chk "devin swe-2-1 寬限過期警示且拒跑"      "$(try HOME="$T/home" DC_FREE_MODEL=devin/swe-2-1-high)" rejected:sub
-echo $(( $(date +%s) + 3600 )) > "$T/home/.config/ds-claude/allow-swe-2-1-high.until"
+chk "過期日期檔不再警示或拒跑"              "$(try HOME="$T/home" DC_FREE_MODEL=devin/swe-2-1-high)" ran:-
 
 rm -f "$T/q/logs/.billing-tg-last"
 chk "靜音不影響其他訂閱模型"                "$(try DC_FREE_MODEL=opencode-go/glm-5.3)" ran:sub

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 派devin（2026-12-03）：DCQ_MODELS=devin 可入列且 MODELS=devin/swe-2-high；devin-exec NOCHANGE 判定；modes 有 devin 列。
+# 派devin（2026-12-06）：DCQ_MODELS=devin 可入列且 MODELS=devin/swe-2-1-high；devin-exec NOCHANGE 判定；modes 有 devin 列。
 # 全程假 devin（DEVIN_BIN），不打真實服務。
 set -u
 . "$(dirname "$0")/env.sh"
@@ -16,10 +16,10 @@ fail=0; chk() { if [ "$2" = "$3" ]; then echo "ok - $1"; else echo "not ok - $1:
 mkdir -p "$T/nohome0"
 id="$(HOME="$T/nohome0" DCQ_MODELS=devin "$R/bin/dcq" add "$T/gate.md" "$T/w" mid 2>"$T/e")"; rc=$?
 chk "devin 別名可入列" "$rc" 0
-chk "無寬限檔 MODELS 展開為 swe-2-high" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id.job")" "devin/swe-2-high"
-mkdir -p "$T/home0/.config/ds-claude" && echo 4102444800 > "$T/home0/.config/ds-claude/allow-swe-2-1-high.until"
+chk "devin 預設展開為 swe-2-1-high" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id.job")" "devin/swe-2-1-high"
+mkdir -p "$T/home0/.config/ds-claude" && echo 0 > "$T/home0/.config/ds-claude/allow-swe-2-1-high.until"
 id0="$(HOME="$T/home0" DCQ_MODELS=devin "$R/bin/dcq" add "$T/gate.md" "$T/w" mid 2>/dev/null)"
-chk "寬限內 devin 預設即 swe-2-1-high" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id0.job")" "devin/swe-2-1-high"
+chk "過期日期檔不再影響 devin 預設" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id0.job")" "devin/swe-2-1-high"
 # 2 假 devin：執行成功但不改檔
 cat > "$T/fake-devin" <<'EOS'
 #!/bin/sh
@@ -41,19 +41,17 @@ case "$1" in models) echo "  swe-2-high  SWE  [262K, Free]" ;; *) echo c >> dirt
 EOS
 chmod +x "$T/fake-devin2"
 (cd "$T/g" && DEVIN_BIN="$T/fake-devin2" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-high >/dev/null 2>&1); chk "髒檔再改內容 → rc 0" "$?" 0
-# 3c 其他 devin 模型一律拒絕
+# 3c 2.1 無日期限制
 mkdir -p "$T/nohome" "$T/home21/.config/ds-claude"
-DEVIN_BIN="$T/fake-devin" HOME="$T/nohome" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-1-high >/dev/null 2>&1; chk "無 until 檔 2.1 rc 2" "$?" 2
+(cd "$T/g" && DEVIN_BIN="$T/fake-devin2" HOME="$T/nohome" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-1-high >/dev/null 2>&1); chk "無 until 檔 2.1 仍 rc 0" "$?" 0
 echo 0 > "$T/home21/.config/ds-claude/allow-swe-2-1-high.until"
-DEVIN_BIN="$T/fake-devin" HOME="$T/home21" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-1-high >/dev/null 2>&1; chk "過期 until 2.1 rc 2" "$?" 2
-echo 4102444800 > "$T/home21/.config/ds-claude/allow-swe-2-1-high.until"
-out21="$(cd "$T/g" && DEVIN_BIN="$T/fake-devin2" HOME="$T/home21" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-1-high 2>&1)"; chk "寬限內 2.1 放行 rc 0" "$?" 0
-chk "寬限內開工行是 swe-2-1-high" "$(printf '%s\n' "$out21" | head -1)" "> build · devin/swe-2-1-high"
-# 3d devin21 別名：寬限內展開 swe-2-1-high；無檔降回 swe-2-high 並警告
+out21="$(cd "$T/g" && DEVIN_BIN="$T/fake-devin2" HOME="$T/home21" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-1-high 2>&1)"; chk "過期 until 2.1 仍放行 rc 0" "$?" 0
+chk "2.1 開工行是 swe-2-1-high" "$(printf '%s\n' "$out21" | head -1)" "> build · devin/swe-2-1-high"
+# 3d devin21 別名：一律展開 swe-2-1-high；日期檔不再參與。
 id21="$(HOME="$T/home21" DCQ_MODELS=devin21 "$R/bin/dcq" add "$T/gate.md" "$T/w" mid 2>/dev/null)"
-chk "devin21 寬限內展開" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id21.job")" "devin/swe-2-1-high"
+chk "devin21 展開 swe-2-1-high" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id21.job")" "devin/swe-2-1-high"
 id22="$(HOME="$T/nohome" DCQ_MODELS=devin21 "$R/bin/dcq" add "$T/gate.md" "$T/w" mid 2>"$T/warn")"
-chk "devin21 無檔降回 swe-2-high" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id22.job")" "devin/swe-2-high"
+chk "devin21 無檔也展開 swe-2-1-high" "$(sed -n 's/^MODELS=//p' "$DCQ_HOME/pending/$id22.job")" "devin/swe-2-1-high"
 # 3e 只問不做 → ASKED
 printf '#!/bin/sh\ncase "$1" in models) echo "swe-2-high [262K context, Free]";; *) echo "確認後我就執行";; esac\n' > "$T/fake-ask"; chmod +x "$T/fake-ask"
 oa="$(cd "$T/g" && DEVIN_BIN="$T/fake-ask" "$R/bin/devin-exec" msg -f "$T/wo.md" -m devin/swe-2-high 2>&1)"; chk "ASKED 判失敗" "$(printf '%s\n' "$oa" | grep -c 'Error: devin-exec: ASKED')" 1

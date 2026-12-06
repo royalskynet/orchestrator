@@ -75,7 +75,7 @@ report edit "$ok"
 out="$(dx -m devin/swe-2.1)"; rc=$?
 ok=0
 [ "$rc" = 2 ] || ok=1
-printf '%s\n' "$out" | grep -q '只接 devin/swe-2-high' || ok=1
+printf '%s\n' "$out" | grep -q '只接 devin/swe-2-1-high 或明確點名的 devin/swe-2-high' || ok=1
 report model-gate "$ok"
 
 

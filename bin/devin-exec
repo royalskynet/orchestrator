@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # devin-exec <message> -f <task.md> -m devin/<model> [opencode run 的其他旗標…]
-# dc 的 Devin CLI 執行人（派 devin set）：預設只准 swe-2-high（SWE-2）；swe-2-1-high 只在 ~/.config/ds-claude/allow-swe-2-1-high.until 寬限（epoch 秒，2.1 免費期）內放行，過期拒絕。
+# dc 的 Devin CLI 執行人（派 devin set）：預設用 swe-2-1-high；也接受明確點名的舊 swe-2-high。其他 devin 模型拒絕。
 # 為什麼要這支殼（2026-12-03 實測）：
 #  - `devin -p` 預設會把工單當計畫，回「確認後我就執行」就 rc=0 結束 → 前置「無人可確認」前言，並以 git 指紋判 NOCHANGE／ASKED。
 #  - 未信任目錄要 --respect-workspace-trust false；權限用 dangerous（bypass 是隱藏別名）。
@@ -20,11 +20,11 @@ while [ $# -gt 0 ]; do
     *) shift ;;
   esac
 done
-# 預設只准 swe-2-high（SWE-2；使用者 2026-12-03 定）；swe-2-1-high 限寬限期內（2026-12-04 使用者加開，免費期結束即自動失效）；其他 devin 模型一律拒絕。
-allow21="$HOME/.config/ds-claude/allow-swe-2-1-high.until"
-if [ "$m" = devin/swe-2-1-high ] && [ -r "$allow21" ] && [ "$(date +%s)" -lt "$(cat "$allow21" 2>/dev/null || echo 0)" ]; then :
-else [ "$m" = devin/swe-2-high ] || { echo "devin-exec: 只接 devin/swe-2-high（swe-2-1-high 限寬限期內）：${m:-（沒給 -m）}" >&2; exit 2; }
-fi
+# 白名單：swe-2-1-high 是 2026-12-06 起的預設；swe-2-high 保留給明確點名舊模型的工單。其他 devin 模型一律拒絕。
+case "$m" in
+  devin/swe-2-1-high|devin/swe-2-high) ;;
+  *) echo "devin-exec: 只接 devin/swe-2-1-high 或明確點名的 devin/swe-2-high：${m:-（沒給 -m）}" >&2; exit 2 ;;
+esac
 m="${m#devin/}"
 [ -r "$f" ] || { echo "devin-exec: 任務檔讀不到：${f:-（沒給 -f）}" >&2; exit 2; }
 DEVIN="${DEVIN_BIN:-devin}"

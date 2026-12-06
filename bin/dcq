@@ -83,18 +83,10 @@ if [ "${DC_TEST_MODE:-}" = fake-only ]; then
   _fm=""; for _m in ${DCQ_MODELS:-}; do case "$_m" in fake|fake/*) _fm="$_fm${_fm:+ }$_m" ;; esac; done
   export DCQ_MODELS="${_fm:-fake/test}"; unset _fm
 fi
-# 派devin 別名（2026-12-03）：DCQ_MODELS=devin 只叫 Devin CLI 的 swe-2-high（SWE-2；不檢查價位）。
-# 單模型、不換層；模型固定，不可換。清冊列 status=disabled，不進任何池，只能點名。
-# devin／devin21（2026-12-04）：~/.config/ds-claude/allow-swe-2-1-high.until 寬限（2.1 免費期，epoch 秒）內展開 swe-2-1-high，過期或無檔降回 swe-2-high。
+# 派devin 別名（2026-12-06）：DCQ_MODELS=devin／devin21 固定只叫 Devin CLI 的 swe-2-1-high。
+# 單模型、不換層。清冊列 status=disabled，不進任何池，只能點名。舊 SWE-2 用全名 devin/swe-2-high。
 if [ "${DCQ_MODELS:-}" = devin ] || [ "${DCQ_MODELS:-}" = devin21 ]; then
-  # 2026-12-04 使用者定：寬限（2.1 免費期）內預設就是 swe-2-1-high，過期自動降回 swe-2-high，不用手動切。
-  # 要在寬限內強制用 swe-2：直接點全名 DCQ_MODELS=devin/swe-2-high（不經此別名）。
-  a21="$HOME/.config/ds-claude/allow-swe-2-1-high.until"
-  if [ -r "$a21" ] && [ "$(date +%s)" -lt "$(cat "$a21" 2>/dev/null || echo 0)" ]; then
-    export DCQ_MODELS="devin/swe-2-1-high"
-  else
-    export DCQ_MODELS="devin/swe-2-high"
-  fi
+  export DCQ_MODELS="devin/swe-2-1-high"
   export DCQ_ORDER="${DCQ_ORDER:-sub}"
 fi
 if [ "${DCQ_MODELS:-}" = od ]; then
@@ -2956,7 +2948,7 @@ O（Orchestrator，repo dispatch-router）＝派工智慧路由。
 ■ 派法（DCQ_ORDER，入列時寫進工單）
   派o/of free（預設）    只走免費的層（opencode free／freepool／懲罰／兜底／冷宮），全敗就失敗，不升訂閱
   派os   sub              訂閱層先，用盡回 opencode free → freepool → …，再 CLI 訂閱層（codex → claude），API 墊底
-  派devin 指定模型         DCQ_MODELS=devin dcq add …：只叫 Devin CLI swe-2-high（SWE-2；bin/devin-exec 不檢查價位、判 NOCHANGE／ASKED），單模型不換層。寬限期（allow-swe-2-1-high.until）內預設即 swe-2-1-high，過期自動降回 swe-2-high；寬限內要 swe-2 就點全名 devin/swe-2-high
+  派devin 指定模型         DCQ_MODELS=devin dcq add …：預設只叫 Devin CLI swe-2-1-high（bin/devin-exec 不檢查價位、判 NOCHANGE／ASKED），單模型不換層。要用舊 SWE-2 就點全名 devin/swe-2-high
   派od   指定模型          DCQ_MODELS=od dcq add …：Zen 免費 deepseek-v4.1-flash-free → opencode-go/deepseek-v4.1-flash，全敗不換層（清單：DCQ_OD_CHAIN）；
                           od 鏈有准入閘：只准清冊免費模型或 DeepSeek flash，混入其他付費／未知模型即拒絕
 
