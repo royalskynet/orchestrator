@@ -108,6 +108,14 @@ export WV_MARK="$T/wv.called"; rm -f "$WV_MARK"
 DC_FREE_MODEL=opencode/mimo-v2.6-flash-free "$DC" "$T/t.md" "$T/w" >/dev/null 2>&1; drc=$?
 chk "標了 DC_TASK_DEFECT 就 exit 2"          "$drc" "2"
 chk "不跑驗收"                              "$([ -e "$WV_MARK" ] && echo called || echo skipped)" "skipped"
+# 回歸：模型同時留下越界檔與 DC_TASK_DEFECT 時，要先判契約錯；不能讓 scope 噪音遮住工單矛盾。
+printf '# t\nwrites!:in.txt\n' > "$T/t-defect-scope.md"
+printf '#!/usr/bin/env bash\n[ "$1" = debug ] && { echo '{}'; exit 0; }\necho stray > "$PWD/stray.txt" 2>/dev/null || true\necho "DC_TASK_DEFECT: verify contradicts contract"\nexit 0\n' > "$T/bin/opencode"
+chmod +x "$T/bin/opencode"
+DC_FREE_MODEL=opencode/mimo-v2.6-flash-free "$DC" "$T/t-defect-scope.md" "$T/w" >"$T/defect-scope.out" 2>&1; dsrc=$?
+chk "DEFECT 加越界仍先 exit 2"              "$dsrc" "2"
+chk "DEFECT 不被 SCOPE 遮住"                "$(grep -q '模型回報工單瑕疵' "$T/defect-scope.out" && ! grep -q 'SCOPE=over' "$T/defect-scope.out" && echo yes || echo no)" "yes"
+printf '# t\n' > "$T/t.md"
 # 反向：同一個 opencode 沒標記時，驗收照跑（別把 DC_TASK_DEFECT 通道寫成無條件擋）
 printf '#!/bin/sh\nexit 0\n' > "$T/bin/opencode"; chmod +x "$T/bin/opencode"
 rm -f "$WV_MARK"

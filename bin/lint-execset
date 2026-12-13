@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# lint-execset — 驗收「執行集 ∩ writes!」類別級檢查（12556 的一般化）。
+# 用法：lint-execset <repo-dir> <writes-token...>，stdin 吃 wo-verify --dump 輸出。
+# 輸出：EXEChit:<path>（執行物落在 writes 內）/ EXECpin:<path>（repo 內但不在 writes，供 pinfiles 參考）。
+# 永遠 exit 0，判定由呼叫方做。writes 比對已抽 bin/lib-scope.sh 共用。
+set -u
+repo=${1:-}
+shift 2>/dev/null || true
+[ -n "$repo" ] || exit 0
+
+# writes 比對共用 lib-scope.sh（gate 與 lint-execset 同一語意）
+# shellcheck source=lib-scope.sh
+. "$(cd "$(dirname "$0")" && pwd)/lib-scope.sh"
+
+# 抽執行集：第一 token、source/. 參數、直譯器首個非旗標參數、框架慣例檔
+candidates=$(
+  awk '
+  function strip(line,  out,i,c,q) {
+    out=""; q=""
+    for (i=1; i<=length(line); i++) {
+      c=substr(line,i,1)
+      if (q=="" && c=="#") break
+      if (q=="" && (c=="\047" || c=="\"")) { q=c; out=out " "; continue }
+      if (q!="" && c==q) { q=""; out=out " "; continue }
+      if (q=="") out=out c; else out=out " "
+    }
+    return out
+  }
+  {
+    line=strip($0)
+    sub(/^[[:space:]]+/, "", line)
+    if (line=="" || line ~ /^(set|cd|echo|printf|cat|mkdir|cp|mv|rm|export|exit|test|\[|\[\[)/) {
+      if (line ~ /^cd[[:space:]]/) next
+    }
+    # source / . 參數
+    if (match(line, /^(source|\.)[[:space:]]+[^[:space:];&|]+/)) {
+      t=substr(line,RSTART,RLENGTH); sub(/^(source|\.)[[:space:]]+/,"",t); print t
+    }
+    # 直譯器 + 腳本（bash|sh|python|python3|node|perl|ruby，略過 - 開頭旗標）
+    if (match(line, /(^|[;&|][[:space:]]*)(bash|sh|python3?|node|perl|ruby)[[:space:]]+/)) {
+      rest=substr(line, RSTART+RLENGTH)
+      n=split(rest, a, /[[:space:]]+/)
+      for (i=1; i<=n; i++) if (a[i] != "" && a[i] !~ /^-/) { print a[i]; break }
+    }
+    # make <target> → Makefile
+    if (line ~ /(^|[;&|][[:space:]]*)make([[:space:]]|$)/) print "Makefile"
+    # npm|yarn|pnpm test|run → package.json
+    if (line ~ /(^|[;&|][[:space:]]*)(npm|yarn|pnpm)[[:space:]]+(run[[:space:]]+[^[:space:];&|]+|test)/) print "package.json"
+    # pytest → 慣例檔
+    if (line ~ /(^|[;&|][[:space:]]*)pytest([[:space:]]|$)/) { print "pytest.ini"; print "pyproject.toml"; print "conftest.py" }
+    # node --test X → X
+    if (match(line, /node[[:space:]]+--test[[:space:]]+[^[:space:];&|]+/)) {
+      t=substr(line,RSTART,RLENGTH); sub(/node[[:space:]]+--test[[:space:]]+/,"",t); print t
+    }
+    # 一般路徑 token：含 / 或有腳本副檔名（略過 URL、/dev/、/tmp 類絕對系統路徑）
+    n=split(line, tok, /[[:space:];&|]+/)
+    for (i=1; i<=n; i++) {
+      t=tok[i]
+      if (t ~ /^https?:\/\//) continue
+      if (t ~ /^\$/) continue
+      if (t ~ /^\/(tmp|var|dev|etc|usr|bin|sbin|System|Library|private)\//) continue
+      if (t ~ /\.(sh|bash|py|js|rb|pl)$/) print t
+      else if (t ~ /^\.\// && t ~ /\//) print t
+    }
+  }
+  ' | sed 's|^\./||' | sort -u
+)
+
+printf '%s\n' "$candidates" | while IFS= read -r c; do
+  [ -n "$c" ] || continue
+  # 只看 repo 內存在的（相對於 repo 解析）
+  case "$c" in
+    /*) rel=${c#"$repo"/}; [ "$rel" = "$c" ] && continue ;;
+    *) rel=$c ;;
+  esac
+  [ -e "$repo/$rel" ] || continue
+  if inwrites "$rel" "$@"; then
+    printf 'EXEChit:%s\n' "$rel"
+  else
+    printf 'EXECpin:%s\n' "$rel"
+  fi
+done
+exit 0

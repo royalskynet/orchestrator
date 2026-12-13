@@ -57,7 +57,9 @@ freepool_scan() {
     local msg="⚠️ freepool：清冊有 billing=free 的模型在上游已不是零價（照派會扣錢）
 ${out}"
     { [ "${DC_PUSH:-}" = 1 ] || [ "$LOGD" = "$HOME/.dcq/logs" ]; } && printf '%s\n' "$msg" | "$HOME/.hermes/profiles/coco/scripts/brief/notify" "免費模型池價格警示" >/dev/null 2>&1
-    return 1
+    # 2026-12-11 語義統一：偵測到漂移＝探測器稱職完成工作，且警示已走 notify；
+    # exit code 只反映腳本本身成敗（scan 失敗在上面已 return 1），發現不算失敗。
+    return 0
   fi
   return 0
 }

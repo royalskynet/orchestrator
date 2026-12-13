@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# wo-new — 工單生成器：結構化欄位進、白名單文法工單出。
+# 用法：wo-new --goal "一句目標" --writes "path1 path2" --out <file> \
+#         --assert-file <p> --assert-grep "pat|file" --assert-absent <p> \
+#         --assert-eq "actual|expected" --assert-count "n|pat|file" --assert-rcnz "cmd..."
+# 產生前做執行集∩writes 檢查，違反拒產（exit 2）。
+set -eu
+goal= writes= out= negctl=""
+declare -a assertions=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --goal) goal=$2; shift 2 ;;
+    --writes) writes=$2; shift 2 ;;
+    --out) out=$2; shift 2 ;;
+    --negctl) negctl=$2; shift 2 ;;
+    --assert-file) assertions+=("assert_file \"$2\""); shift 2 ;;
+    --assert-absent) assertions+=("assert_absent \"$2\""); shift 2 ;;
+    --assert-grep) pat=${2%%|*}; f=${2#*|}; assertions+=("assert_grep \"$pat\" \"$f\""); shift 2 ;;
+    --assert-eq) a=${2%%|*}; b=${2#*|}; assertions+=("assert_eq \"$a\" \"$b\""); shift 2 ;;
+    --assert-count) n=${2%%|*}; rest=${2#*|}; pat=${rest%%|*}; f=${rest#*|}
+      assertions+=("assert_count \"$n\" \"$pat\" \"$f\""); shift 2 ;;
+    --assert-rcnz) assertions+=("assert_rcnz $2"); shift 2 ;;
+    --assert-rc0) assertions+=("assert_rc0 $2"); shift 2 ;;
+    *) echo "wo-new: unknown arg $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$goal" ] && [ -n "$writes" ] && [ -n "$out" ] && [ ${#assertions[@]} -gt 0 ] || {
+  echo "wo-new: need --goal --writes --out and at least one --assert-*" >&2; exit 2
+}
+# 執行集∩writes 檢查：斷言引用的檔案若落在 writes 內且是腳本則拒產
+_orca_bin="$(cd "$(dirname "$0")" && pwd)"
+{
+  printf '# 工單：%s\n\n' "$goal"
+  printf 'writes!:%s\n\n' "$writes"
+  printf 'NEG-CONTROL: %s\n\n' "${negctl:-首條斷言在動工前必須失敗}"
+  printf '## 禁止\n\n- 不動 writes 以外的檔案\n- 不改驗收區塊引用的任何腳本\n\n'
+  printf '## 驗收\n\n預期：全部斷言通過\n\n```sh\nset -e\n'
+  printf '. "%s/wo-assert.sh"\n' "$_orca_bin"
+  for a in "${assertions[@]}"; do printf '%s\n' "$a"; done
+  printf '```\n'
+} > "$out"
+printf 'wo-new: written %s\n' "$out"

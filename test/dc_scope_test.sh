@@ -64,4 +64,20 @@ run "writes!: src/" "$T/r/src/x.txt"
 chk "strict 範圍內：rc=0" "$(cat "$T/rc")" "0"
 run "$(printf 'writes: stray.txt\nwrites!: src/')" "$T/r/stray.txt"
 chk "writes 與 writes! 並存以 strict 為準：rc=5" "$(cat "$T/rc")" "5"
+# stale preflight guard：同一張單重用 pin 時 HEAD 沒動可重跑；HEAD 被外部 commit 推進就不能再派，
+# 否則 scope diff 會把那段外部落盤算到下一個 worker 身上（contract-1796491212-92625 的 rc=5 誤判）。
+printf '# t\nwrites!: src/\n' > "$T/t-stale.md"
+mkdir -p "$T/pf-stale"
+FAKE_TARGETS="$T/r/src/once.txt" DC_PREFLIGHT_DIR="$T/pf-stale" "$OC" "$T/t-stale.md" "$T/r" >"$T/stale-first.out" 2>&1; first_rc=$?
+chk "stale fixture 首次跑通" "$first_rc" "0"
+FAKE_TARGETS="$T/r/src/again.txt" DC_PREFLIGHT_DIR="$T/pf-stale" "$OC" "$T/t-stale.md" "$T/r" >"$T/stale-same.out" 2>&1; same_rc=$?
+chk "HEAD 不變可重用 preflight" "$same_rc" "0"
+chk "HEAD 不變確實有重跑" "$([ -f "$T/r/src/again.txt" ] && echo yes || echo no)" "yes"
+echo external > "$T/r/external.txt"
+git -C "$T/r" add external.txt
+git -C "$T/r" -c user.email=t@t -c user.name=t commit -q -m external
+FAKE_TARGETS="$T/r/src/after-stale.txt" DC_PREFLIGHT_DIR="$T/pf-stale" "$OC" "$T/t-stale.md" "$T/r" >"$T/stale.out" 2>&1; stale_rc=$?
+chk "HEAD 推進後舊 preflight rc=2" "$stale_rc" "2"
+chk "HEAD 推進後明說 baseline 過期" "$(grep -c 'scope baseline 已過期' "$T/stale.out" | tr -d ' ')" "1"
+chk "baseline 過期不派 executor" "$([ -f "$T/r/src/after-stale.txt" ] && echo ran || echo skipped)" "skipped"
 exit "$fail"

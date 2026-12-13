@@ -7,7 +7,8 @@
 set -u
 . "$(dirname "$0")/env.sh"
 DC="$(cd "$(dirname "$0")/.." && pwd)/bin/dc"
-WV="$(cd "$(dirname "$0")/.." && pwd)/bin/wo-verify"   # repo 自帶那份，不走 PATH（PATH 上是 deepclaude 的）
+WV="$(cd "$(dirname "$0")/.." && pwd)/bin/wo-verify"
+GT="$(cd "$(dirname "$0")/.." && pwd)/bin/gate"   # repo 自帶那份，不走 PATH（PATH 上是 deepclaude 的）
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export DC_ZEN_GATE="$T/zen-gate" JEV_ZEN_STATUS_FILE="$T/jev-zen.json"   # 不讀真的全域閘（10-19：Jev 閘封鎖時這些測試全掛）
 mkdir -p "$T/bin" "$T/w" "$T/cfg/opencode"
@@ -149,7 +150,8 @@ printf '#!/bin/sh\nexit 0\n' > "$T/bin/deep-lint"; chmod +x "$T/bin/deep-lint"
 # 4c) 有憑證時不再跑 do-nothing 對照：工單驗收在動工前就會過也不中止
 PFC="$T/pfc"; mkdir -p "$PFC"
 wo "要產生 done"
-"$WV" "$T/t.md" --dump > "$PFC/pin"      # 造出憑證（等同第一次嘗試留下的那份）
+rm -f "$T/w/done"   # 前面章節殘留的 done 會讓 preflight 的 do-nothing 對照失敗
+"$GT" preflight "$T/t.md" "$T/w" "$PFC" >"$T/pfc.pf.out" 2>&1   # 7995e01 後重用要完整包，直接跑真 preflight 產生（等同第一次嘗試留下的那份）
 : > "$T/w/done"                            # 驗收未動工就過
 cat > "$T/bin/opencode" <<'EOF'
 #!/usr/bin/env bash
@@ -163,7 +165,8 @@ grep -q '沿用本單前置檢查憑證' "$T/5c.out" || { echo "FAIL 沒印沿�
 # 4d) 有憑證時改驗收區塊照樣 exit 3（沿用第一次的評分器，不是改過的那份）
 PFT="$T/pft"; mkdir -p "$PFT"
 wo "要產生 done"
-"$WV" "$T/t.md" --dump > "$PFT/pin"
+rm -f "$T/w/done"
+"$GT" preflight "$T/t.md" "$T/w" "$PFT" >"$T/pft.pf.out" 2>&1
 cat > "$T/bin/opencode" <<EOF
 #!/usr/bin/env bash
 cat > "$T/t.md" <<'WOEOF'

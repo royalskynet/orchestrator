@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ds-run 能力內嵌 dcq 的回歸：ask／review／contract 都只產生 dcq 工單，不起獨立 runner；
-# 三者的 task/ 輸入與產出都在未提交區，必須記 NOWT=1，否則切 worktree 後 worker 看不到輸入。
+# ask／review 的 task/ 產出仍在未提交區，必須記 NOWT=1；contract 改用入列快照＋worktree hydrate，不再記 NOWT。
 set -u
 . "$(dirname "$0")/env.sh"
 R="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,7 +34,7 @@ printf 'a.txt\n' > "$T/repo/task/scope.txt"
 printf '#!/bin/sh\ntest -s a.txt\n' > "$T/repo/task/verify.sh"
 id3="$(dcq contract "$T/repo" easy 2>"$T/contract.err")"; rc=$?
 [ "$rc" = 0 ] && [ -f "$DCQ_HOME/pending/$id3.job" ] && ok 'contract 入列' || bad "contract 入列 rc=$rc err=$(cat "$T/contract.err")"
-grep -qx 'NOWT=1' "$DCQ_HOME/pending/$id3.job" && ok 'contract 關 worktree' || bad 'contract job flags'
+! grep -qx 'NOWT=1' "$DCQ_HOME/pending/$id3.job" && grep -qx 'CONTRACT=1' "$DCQ_HOME/pending/$id3.job" && ok 'contract 標記走隔離 worktree' || bad 'contract job flags'
 cf="$(ls "$DCQ_HOME"/generated/contract-*.md 2>/dev/null | head -1)"
 grep -q '^writes!:a.txt$' "$cf" && grep -q '^bash task/verify.sh$' "$cf" && grep -q '^NEG-CONTROL: n/a$' "$cf" && ok 'contract 工單承接 scope、verify 與已完成略過' || bad 'contract 工單內容'
 printf 'task/verify.sh\n' > "$T/repo/task/scope.txt"

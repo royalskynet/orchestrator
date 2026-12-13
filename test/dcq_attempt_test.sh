@@ -9,7 +9,7 @@ set -u
 R="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 export DCQ_HOME="$T/q" DC_BIN="$T/bin" PATH="$T/bin:$PATH"
-export DC_FREECHECK=off DC_NEGCTL=0 DCQ_POLL_S=1 DCQ_LOOP=0
+export DC_FREECHECK=off DCQ_CATALOG_CHECK=off DC_NEGCTL=0 DCQ_POLL_S=1 DCQ_LOOP=0
 export DC_ZEN_GATE="$T/zen-gate" JEV_ZEN_STATUS_FILE="$T/jev-zen.json"   # 不讀真的全域閘檔
 export DCQ_FREE_ROUNDS=1 DCQ_POOL_PAID="" DCQ_POOL_TAIL="" DCQ_ORDER=default
 export DCQ_AUTORANK=0 DCQ_POOLSYNC=0 DCQ_GO_STATE="$T/none.json"

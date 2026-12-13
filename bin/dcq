@@ -952,6 +952,128 @@ dcq_ensure_snapshot() {
   [ -f "$task" ] || return 1
   dcq_snapshot "$id" "$task" >/dev/null
 }
+# --- contract 隔離：task/ 契約輸入的不可變快照 ---------------------------------
+# 快照在佇列控管的 .src/<id>/contract-inputs/，manifest 記 相對路徑/type/mode/digest。
+# task/ 永遠是唯讀輸入；worker 對它的任何終態差異在交付前判契約違反。
+contract_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1" 2>/dev/null; }
+contract_digest() { _sha1 < "$1" | awk '{print $1}'; }
+contract_rel_ok() {  # $1=task/ 相對路徑；拒絕空、絕對、..、tab/newline
+  local rel="$1" comp
+  case "$rel" in task/?*) ;; *) return 1 ;; esac
+  case "$rel" in /*|*'	'*|*$'\n'*|*//*) return 1 ;; esac
+  case "$rel" in *..*) return 1 ;; esac
+  return 0
+}
+contract_no_symlink_components() {  # $1=repo $2=rel；任一路徑元件是 symlink 就拒絕
+  local root="$1" rel="$2" cur="$1" comp rest
+  rest="$rel"
+  while [ -n "$rest" ]; do
+    comp="${rest%%/*}"; [ "$comp" = "$rest" ] && rest="" || rest="${rest#*/}"
+    [ -L "$cur/$comp" ] && return 1
+    cur="$cur/$comp"
+  done
+  return 0
+}
+contract_copy_one() {  # $1=cwd $2=snapdir $3=rel $4=manifest(tmp)
+  local cwd="$1" snap="$2" rel="$3" out="$4" src dst mode dig
+  contract_rel_ok "$rel" || { echo "dcq: contract 輸入路徑非法：$rel" >&2; return 1; }
+  src="$cwd/$rel"; dst="$snap/$rel"
+  [ -e "$src" ] || { echo "dcq: contract 輸入不存在：$rel" >&2; return 1; }
+  [ -L "$src" ] && { echo "dcq: contract 輸入拒絕 symlink：$rel" >&2; return 1; }
+  contract_no_symlink_components "$cwd" "$rel" || { echo "dcq: contract 輸入路徑含 symlink 元件：$rel" >&2; return 1; }
+  [ -f "$src" ] || { echo "dcq: contract 輸入不是一般檔案：$rel" >&2; return 1; }
+  mode="$(contract_mode "$src")"; dig="$(contract_digest "$src")"
+  [ -n "$mode" ] && [ -n "$dig" ] || return 1
+  mkdir -p "$(dirname "$dst")" || return 1
+  cp -p "$src" "$dst" || return 1
+  chmod a-w "$dst" 2>/dev/null || true
+  printf '%s\t%s\t%s\t%s\n' "$rel" file "$mode" "$dig" >> "$out"
+}
+contract_snapshot_inputs() {  # $1=id $2=cwd；失敗非零，呼叫端拒絕入列
+  local id="$1" cwd="$2" sdir="$Q/.src/$1/contract-inputs" man="$Q/.src/$1/contract-manifest.tsv"
+  local tmp="$Q/.src/$1/.contract-manifest.tmp" deps="" d rel
+  mkdir -p "$sdir" || return 1
+  : > "$tmp" || return 1
+  if grep -Eq '(^|[^A-Za-z0-9._/-])/task/' "$cwd/task/verify.sh" 2>/dev/null; then
+    echo "dcq: contract verify 含絕對 task/ 路徑" >&2; rm -f "$tmp"; return 1
+  fi
+  deps="$(grep -oE 'task/[A-Za-z0-9._/-]+' "$cwd/task/verify.sh" 2>/dev/null | awk '!seen[$0]++')"
+  local seen=" "
+  for rel in task/SPEC.md task/scope.txt task/verify.sh $deps; do
+    case "$seen" in *" $rel "*) continue ;; esac
+    seen="$seen$rel "
+    contract_copy_one "$cwd" "$sdir" "$rel" "$tmp" || { rm -f "$tmp"; return 1; }
+  done
+  LC_ALL=C sort -u "$tmp" > "$man" || { rm -f "$tmp"; return 1; }
+  rm -f "$tmp"; chmod a-w "$man" 2>/dev/null || true
+}
+contract_manifest_valid() {  # $1=id：snapshot 內容仍符合 manifest
+  local id="$1" sdir="$Q/.src/$1/contract-inputs" man="$Q/.src/$1/contract-manifest.tsv"
+  local rel typ mode dig src bad=0
+  [ -s "$man" ] || return 1
+  while IFS="$(printf '\t')" read -r rel typ mode dig; do
+    [ -n "$rel" ] || continue
+    contract_rel_ok "$rel" || { bad=1; break; }
+    [ "$typ" = file ] || { bad=1; break; }
+    src="$sdir/$rel"
+    [ -f "$src" ] && [ ! -L "$src" ] || { bad=1; break; }
+    [ "$(contract_digest "$src")" = "$dig" ] || { bad=1; break; }
+  done < "$man"
+  [ "$bad" = 0 ]
+}
+contract_scan_task() {  # $1=root；輸出整棵 task/ 的 type/mode/digest 清單（給違反比對）
+  python3 - "$1" <<'PYSCAN'
+import os,sys,stat,hashlib
+root=sys.argv[1]; base=os.path.join(root,'task'); rows=[]
+if os.path.lexists(base):
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        for name in sorted(dirnames+filenames):
+            p=os.path.join(dirpath,name); rel=os.path.relpath(p,root).replace(os.sep,'/')
+            try: st=os.lstat(p)
+            except OSError: continue
+            mode=oct(stat.S_IMODE(st.st_mode))[2:]
+            if stat.S_ISLNK(st.st_mode):
+                typ='symlink'; data=os.readlink(p).encode()
+            elif stat.S_ISDIR(st.st_mode):
+                typ='dir'; data=b''
+            elif stat.S_ISREG(st.st_mode):
+                typ='file'
+                try: data=open(p,'rb').read()
+                except OSError: data=b''
+            else:
+                typ='other'; data=b''
+            rows.append((rel,typ,mode,hashlib.sha1(data).hexdigest()))
+for row in sorted(rows): print('\t'.join(row))
+PYSCAN
+}
+contract_hydrate() {  # $1=id $2=worktree；同名輸入一律從快照重鋪，失敗非零
+  local id="$1" wt="$2" sdir="$Q/.src/$1/contract-inputs" man="$Q/.src/$1/contract-manifest.tsv"
+  local rel typ mode dig dst base="$Q/.src/$1/task-tree.manifest"
+  contract_manifest_valid "$id" || { echo "dcq[$id] contract 快照驗證失敗" >&2; return 1; }
+  mkdir -p "$wt/task" || return 1
+  while IFS="$(printf '\t')" read -r rel typ mode dig; do
+    [ -n "$rel" ] || continue
+    dst="$wt/$rel"
+    contract_no_symlink_components "$wt" "$(dirname "$rel")" || { echo "dcq[$id] contract hydrate 路徑含 symlink：$rel" >&2; return 1; }
+    [ -L "$dst" ] && rm -f "$dst"
+    mkdir -p "$(dirname "$dst")" || return 1
+    cp "$sdir/$rel" "$dst" || return 1
+    chmod "$mode" "$dst" 2>/dev/null || return 1
+    [ "$(contract_digest "$dst")" = "$dig" ] || { echo "dcq[$id] contract hydrate digest 不符：$rel" >&2; return 1; }
+  done < "$man"
+  # 只在第一次 hydrate 建立基線；retry/crash restore 不得拿 worker 改過的樹重置基線。
+  [ -s "$base" ] || contract_scan_task "$wt" > "$base"
+}
+contract_tree_diff() {  # $1=id $2=worktree；無差異 rc0，有差異 rc1 並印 diff 到 stdout
+  local id="$1" wt="$2" base="$Q/.src/$1/task-tree.manifest" cur="$Q/.src/$1/.task-tree.cur"
+  [ -s "$base" ] || return 1
+  contract_scan_task "$wt" > "$cur" || return 1
+  if cmp -s "$base" "$cur"; then rm -f "$cur"; return 0; fi
+  diff -u "$base" "$cur" 2>/dev/null || true
+  rm -f "$cur"
+  return 1
+}
+
 # 舊單（快照上線前入列的）TASK= 指可變原檔：先補快照並把 job 檔的 TASK= 改成快照路徑。
 # 已經指 .src/ 的直接回 0；原檔不存在／寫入失敗回 1（呼叫端結案到 failed，不派模型）
 prep_task() {
@@ -1237,11 +1359,15 @@ cmd_add() {
   fi
   local id="$(date +%s)-$$-$(basename "${task%.md}")"
   local orig_task="$task"
+  if [ "${DCQ_CONTRACT:-0}" = 1 ]; then
+    contract_snapshot_inputs "$id" "$cwd" || { rm -rf "$Q/.src/$id"; die "dcq contract：契約輸入快照失敗"; }
+  fi
   task="$(dcq_snapshot "$id" "$task" "$srcctx")" || { rm -rf "$Q/.src/$id"; die "dcq add：工單快照失敗：$orig_task"; }
   mkdir -p "$Q/pending" || { rm -rf "$Q/.src/$id"; die "dcq add：建立 pending 失敗"; }
   local jtmp="$Q/pending/.$id.job.tmp"
   printf 'TASK=%s\nORIG_TASK=%s\nCWD=%s\nTIER=%s\nORDER=%s\n' "$task" "$orig_task" "$cwd" "$tier" "$order" > "$jtmp" \
     || { rm -f "$jtmp"; rm -rf "$Q/.src/$id"; die "dcq add：寫 job 檔失敗"; }
+  [ "${DCQ_CONTRACT:-0}" = 1 ] && { echo "CONTRACT=1" >> "$jtmp" || { rm -f "$jtmp"; rm -rf "$Q/.src/$id"; die "dcq add：追加 job 檔失敗"; }; }
   # 派foo：lint advisory（不擋單）＋job 檔標 VIA=foo 給報表分辨派法（2026-11-26 裁決）
   if [ "$order" = foo ]; then
     local foobin="$HOME/dev/fm-harness/bin/foo"
@@ -1352,6 +1478,109 @@ tree_sig() {
       *) find "$1" -maxdepth "$DCQ_TREE_MAXDEPTH" -type f -not -path '*/.git/*' -not -path '*/node_modules/*' -print0 2>/dev/null ;;
     esac | xargs -0 stat "${STATFMT[@]}" 2>/dev/null | sort | _sha1 | cut -c1-16
   fi
+}
+
+
+# --- attempt ledger（slice2）：逐次模型嘗試前後的機械快照與跨 attempt 歸因 ---
+# 不是用 HEAD 或 git status 單點猜測；每次 start 都跟上一份 end 比。比對不上就是 ENV_DRIFT，
+# 只能標記來源不明漂移，不能算到下一個 worker 身上。
+attempt_empty_digest() { printf '' | _sha1 | awk '{print $1}'; }
+attempt_untracked_digest() {  # $1=cwd；git 內才有效。檔名與內容各自的雜湊再總雜湊，順序由 git ls-files 固定
+  ( cd "$1" 2>/dev/null && git ls-files -o --exclude-standard -z 2>/dev/null | while IFS= read -r -d '' f; do
+      printf '%s' "$f" | _sha1
+      if [ -f "$f" ]; then _sha1 < "$f"
+      elif [ -L "$f" ]; then readlink "$f" | _sha1
+      else printf 'missing' | _sha1
+      fi
+    done ) 2>/dev/null | _sha1 | awk '{print $1}'
+}
+attempt_contract_digest() {  # $1=task $2=pfdir；只取契約與 preflight 憑證，不含 tok_used 這類執行狀態
+  { [ -f "$1" ] && cat -- "$1"
+    local f
+    for f in pin receipt pinfiles ctr.strict ctr.writes ctr.regress scope.head scope.pre scope.prehash; do
+      [ -f "$2/$f" ] && { printf '\n==%s==\n' "$f"; cat -- "$2/$f"; }
+    done
+  } 2>/dev/null | _sha1 | awk '{print $1}'
+}
+attempt_state_line() {  # $1=cwd；印 head<TAB>index<TAB>tracked<TAB>untracked<TAB>git_root，非 git 用 nogit/空 digest
+  local cwd="$1" head idx tr un gr
+  if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    head=$(git -C "$cwd" rev-parse HEAD 2>/dev/null || printf nogit)
+    idx=$(git -C "$cwd" write-tree 2>/dev/null || { git -C "$cwd" ls-files -s 2>/dev/null | _sha1 | awk '{print $1}'; })
+    tr=$(git -C "$cwd" diff HEAD --binary --no-ext-diff --no-color 2>/dev/null | _sha1 | awk '{print $1}')
+    un=$(attempt_untracked_digest "$cwd")
+    gr=$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || printf '%s' "$cwd")
+  else
+    head=nogit; idx=nogit; tr=nogit; un=nogit; gr="$cwd"
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "${head:-nogit}" "${idx:-$(attempt_empty_digest)}" "${tr:-$(attempt_empty_digest)}" "${un:-$(attempt_empty_digest)}" "$gr"
+}
+attempt_jqget() { printf '%s' "$2" | jq -r --arg k "$1" '.[$k] // empty' 2>/dev/null; }
+attempt_same_state() {  # $1=JSON a $2=JSON b；只比工作樹身份與內容，不比 contract/preflight 憑證
+  local a="$1" b="$2" k
+  for k in head index_tree tracked_diff_digest untracked_manifest_digest git_root; do
+    [ "$(attempt_jqget "$k" "$a")" = "$(attempt_jqget "$k" "$b")" ] || return 1
+  done
+}
+attempt_is_descendant() { git -C "$1" merge-base --is-ancestor "$2" "$3" >/dev/null 2>&1; }
+attempt_classify() {  # $1=cwd $2=ledger $3=current-start-json；印 BASELINE/UNCHANGED/WORKER_COMMIT/WORKER_DIRTY/ENV_DRIFT
+  local cwd="$1" lf="$2" cur="$3" ps pe ps_h pe_h pe_head anc
+  [ -s "$lf" ] || { printf 'BASELINE\n'; return 0; }
+  ps=$(jq -sc 'map(select(.phase=="start")) | last // empty' "$lf" 2>/dev/null)
+  pe=$(jq -sc 'map(select(.phase=="end")) | last // empty' "$lf" 2>/dev/null)
+  [ -n "$ps" ] && [ -n "$pe" ] || { printf 'ENV_DRIFT\n'; return 0; }
+  attempt_same_state "$cur" "$pe" || { printf 'ENV_DRIFT\n'; return 0; }
+  ps_h=$(attempt_jqget head "$ps"); pe_h=$(attempt_jqget head "$pe")
+  if [ -n "$ps_h" ] && [ -n "$pe_h" ] && [ "$ps_h" != "$pe_h" ]; then
+    if [ "$ps_h" != nogit ] && [ "$pe_h" != nogit ] && attempt_is_descendant "$cwd" "$ps_h" "$pe_h"; then
+      printf 'WORKER_COMMIT\n'
+    else printf 'ENV_DRIFT\n'
+    fi
+  elif attempt_same_state "$ps" "$pe"; then printf 'UNCHANGED\n'
+  else printf 'WORKER_DIRTY\n'
+  fi
+}
+attempt_log() {  # $1=id $2=phase $3=aseq $4=model $5=cwd $6=task $7=pfdir $8=result；start 會先分類
+  local id="$1" phase="$2" aseq="${3:-0}" model="$4" cwd="$5" task="$6" pfdir="$7" result="${8:-}"
+  local dir lf state head idx tr un gr cwd_real cdig cls ts tmp
+  dir="$Q/ledger/$id"; lf="$dir/attempts.jsonl"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  state=$(attempt_state_line "$cwd")
+  IFS=$'\t' read -r head idx tr un gr <<<"$state"
+  cwd_real=$(cd "$cwd" 2>/dev/null && pwd -P || printf '%s' "$cwd")
+  cdig=$(attempt_contract_digest "$task" "$pfdir")
+  ts=$(date +%F_%T)
+  tmp="$dir/.attempt.$$.$phase"
+  cls=""
+  if [ "$phase" = start ]; then
+    local curjson
+    curjson=$(jq -cn --arg head "$head" --arg index_tree "$idx" --arg tracked_diff_digest "$tr" --arg untracked_manifest_digest "$un" --arg git_root "$gr" \
+      '{head:$head,index_tree:$index_tree,tracked_diff_digest:$tracked_diff_digest,untracked_manifest_digest:$untracked_manifest_digest,git_root:$git_root}')
+    cls=$(attempt_classify "$cwd" "$lf" "$curjson")
+  fi
+  jq -cn --arg job_id "$id" --arg generation_id "${DCQ_GENERATION_ID:-$id}" --arg phase "$phase" --arg model "$model" \
+    --arg cwd "$cwd" --arg cwd_real "$cwd_real" --arg git_root "$gr" --arg head "$head" --arg index_tree "$idx" \
+    --arg tracked_diff_digest "$tr" --arg untracked_manifest_digest "$un" --arg contract_digest "$cdig" \
+    --arg ts "$ts" --arg result "$result" --arg classification "$cls" --argjson schema 1 --argjson attempt "${aseq:-0}" \
+    '{schema:$schema,job_id:$job_id,generation_id:$generation_id,attempt:$attempt,phase:$phase,model:$model,cwd:$cwd,cwd_real:$cwd_real,git_root:$git_root,head:$head,index_tree:$index_tree,tracked_diff_digest:$tracked_diff_digest,untracked_manifest_digest:$untracked_manifest_digest,contract_digest:$contract_digest,ts:$ts,result:$result,classification:$classification}' \
+    > "$tmp" 2>/dev/null && cat "$tmp" >> "$lf"
+  rm -f "$tmp"
+}
+run_watch_attempt() {  # 參數同 watch_oc；包 start/end ledger，stdout 仍只印 "<rc> <why>"
+  local id="$1" model="$2" task="$3" cwd="$4" t0="$5" paid="$6" aseq="${7:-1}" hused="${8:-0}" handoff_text="${9:-}"
+  local wrc wwhy
+  if [ -f "$Q/.src/$id/contract-manifest.tsv" ]; then
+    contract_hydrate "$id" "$cwd" || { echo hydrate-failed > "$DC_PREFLIGHT_DIR/contract-hydrate-error" 2>/dev/null; printf '2 contract\n'; return 0; }
+  fi
+  attempt_log "$id" start "$aseq" "$model" "$cwd" "$task" "$DC_PREFLIGHT_DIR" running
+  set -- $(watch_oc "$id" "$model" "$task" "$cwd" "$t0" "$paid" "$aseq" "$hused" "$handoff_text")
+  wrc=${1:-}; wwhy=${2:-}
+  attempt_log "$id" end "$aseq" "$model" "$cwd" "$task" "$DC_PREFLIGHT_DIR" "${wrc:-missing}:${wwhy:-unknown}"
+  [ -n "$wrc" ] && printf '%s %s\n' "$wrc" "$wwhy"
+}
+attempt_latest_classification() {  # $1=id；印最新 start 分類
+  local lf="$Q/ledger/$1/attempts.jsonl"
+  [ -s "$lf" ] && jq -sr 'map(select(.phase=="start")) | last | .classification // empty' "$lf" 2>/dev/null
 }
 
 # 停滯時殺之前先匯出 opencode session（只診斷，不改判定）。STALL_S 調門檻只是止血（fix 10309）：
@@ -1671,7 +1900,7 @@ bon_run() {  # $1=id $2=task $3=cwd $4=t0 $5=tried $6=jobfile；PASS 印勝出�
     sed "s#$(re_esc "$cwd")#$(rp_esc "$wt")#g" "$task" > "$tc"
     ( mkdir -p "$Q/.preflight/$id.bon$k"
       [ "$JOB_TOK_MAX" -le 0 ] || printf '%s\n' "$bon_used" > "$Q/.preflight/$id.bon$k/tok_used"
-      DC_PREFLIGHT_DIR="$Q/.preflight/$id.bon$k" watch_oc "$id.bon$k" "$m" "$tc" "$wt" "$t0" 0 > "$wt.res" ) < /dev/null &
+      DC_PREFLIGHT_DIR="$Q/.preflight/$id.bon$k" run_watch_attempt "$id.bon$k" "$m" "$tc" "$wt" "$t0" 0 > "$wt.res" ) < /dev/null &
     ms+=("$m"); wts+=("$wt"); sls+=("$slot ${ps:-}"); bps+=($!)
   done <<<"$picks"
   [ "${#ms[@]}" -gt 0 ] || { echo "dcq[$id] best-of-N 跳過：git worktree add 失敗" >&2; return 1; }
@@ -1748,9 +1977,24 @@ bon_run() {  # $1=id $2=task $3=cwd $4=t0 $5=tried $6=jobfile；PASS 印勝出�
 # 現算交接（M3）：attempt 失敗後從可觀察事實組提示給下一隻。只用機械輸出：
 # git status 的檔案清單＋最後 `dc: 驗收 → ` 之後的區段（worker 已死，全是 gate/驗收機械輸出；
 # 心跳行濾掉）。模型自述（假 PASS、要求放寬 scope）不在該區段，進不來。有界：64 路徑、12 行失敗。
-build_handoff() {  # $1=cwd $2=out log；印交接文字，無內容則空
-  local cwd="$1" out="$2" files fails
+# 契約完整性失敗後的重試清場：只准回到 preflight/pin 明記的 scope.head。
+# 無目標 reset 會把使用者或前一階段未提交內容一起清掉；baseline 缺失、物件不存在、
+# 或清完後 HEAD/status 不能精確確認，都回 1 讓呼叫端停單並保留現場。
+cleanup_to_scope_baseline() {  # $1=cwd $2=pfdir
+  local cwd="$1" pf="$2" baseline cur dirty
+  baseline="$(cat "$pf/scope.head" 2>/dev/null)"
+  case "$baseline" in ''|*[!0-9a-f]*) return 1 ;; esac
+  git -C "$cwd" cat-file -e "$baseline^{commit}" 2>/dev/null || return 1
+  ( cd "$cwd" 2>/dev/null && git reset --hard "$baseline" >/dev/null 2>&1 && git clean -fdx >/dev/null 2>&1 ) || return 1
+  cur="$(git -C "$cwd" rev-parse HEAD 2>/dev/null)"
+  dirty="$(git -C "$cwd" status --porcelain 2>/dev/null)" || return 1
+  [ "$cur" = "$baseline" ] && [ -z "$dirty" ]
+}
+
+build_handoff() {  # $1=cwd $2=out log [$3=job id]；印交接文字，無內容則空。ENV_DRIFT 不當成下一隻 worker 產出
+  local cwd="$1" out="$2" id="${3:-}" files fails
   files="$(git -C "$cwd" status --short 2>/dev/null | head -64 | cut -c1-200)"
+  [ -n "$id" ] && [ "$(attempt_latest_classification "$id")" = ENV_DRIFT ] && files=""
   fails="$(awk '/^dc: 驗收 → /{v=1; n=0; next} v && !/^dc: 驗收執行中/ && NF { n++; print n": "$0 }' "$out" 2>/dev/null | tail -12 | cut -c1-240)"
   [ -n "$files" ] || [ -n "$fails" ] || return 0
   [ -n "$files" ] && { echo '變更中的檔案（git status）：'; printf '%s\n' "$files"; }
@@ -2002,7 +2246,7 @@ run_job() {
     fi
     echo "dcq[$id] model=$model tier=$JOB_TIER" >&2
     aseq=$((aseq + 1)); hused=0; [ -n "$handoff" ] && hused=1
-    ta=$(now); set -- $(watch_oc "$id" "$model" "$task" "$cwd" "$t0" "$paid" "$aseq" "$hused" "$handoff"); rc=${1:-}; why=${2:-}
+    ta=$(now); set -- $(run_watch_attempt "$id" "$model" "$task" "$cwd" "$t0" "$paid" "$aseq" "$hused" "$handoff"); rc=${1:-}; why=${2:-}
     # watch_oc 中途死掉（dcq 自身腳本錯，10-24 Linux GNU stat 實例）會零輸出：判 FATAL 不換模型（換誰都一樣崩），
     # 收掉它留下的 dc 程序與 running 標記，免得工單永遠卡 running、拿不到結束碼
     if [ -z "$rc" ]; then
@@ -2011,6 +2255,10 @@ run_job() {
       echo "dcq[$id] FATAL rc=2（watch_oc 沒交出結果：dcq 自身腳本錯，看上面的 bash 錯誤）" >&2
     fi
     rmdir "$slot" ${pslot:+"$pslot"} 2>/dev/null
+    if [ -e "$DC_PREFLIGHT_DIR/contract-hydrate-error" ]; then
+      echo "dcq[$id] contract hydrate 失敗：立即停止，不換模型不重試" >&2
+      rc=2; why=contract; break
+    fi
     # 有跑到驗收的嘗試數：0＝全池都死在上游／卡住，沒有模型真的交件（呼叫端據此分基礎設施失敗與驗收失敗）
     ran=0; grep -q '^dc: 驗收 → ' "$Q/logs/$id.$(fk "$model").out" 2>/dev/null && { vr=$((vr + 1)); ran=1; }
     # I3：dc 在 log 印了 `dc: SCOPE=over` → 記進 job 檔（只標記不影響成敗），一張工單記一次
@@ -2080,7 +2328,7 @@ run_job() {
           # P3-2 repair：驗收未過（不是上游死）且這張單還沒修過，同模型帶失敗萃取重修一次再換人。
           # 停損：每張工單全程只修一次；修不過落回原失敗流程照換模型，飽和停損照舊。
           if [ "$ran" = 1 ] && [ "${repaired:-0}" = 0 ] && [ "${DCQ_REPAIR:-1}" = 1 ]; then
-            handoff_now="$(build_handoff "$cwd" "$Q/logs/$id.$(fk "$model").out")"
+            handoff_now="$(build_handoff "$cwd" "$Q/logs/$id.$(fk "$model").out" "$id")"
             if [ -n "$handoff_now" ]; then
               repaired=1
               mkdir -p "$slot" 2>/dev/null
@@ -2095,7 +2343,7 @@ run_job() {
                   "SELECT id FROM session WHERE directory IN ('$_dd','$_dp') AND time_created>=$(( ta*1000 )) ORDER BY time_created DESC LIMIT 1" 2>/dev/null)"
               fi
               ta=$(now); export DC_SESSION="$_sid"
-              set -- $(watch_oc "$id" "$model" "$task" "$cwd" "$t0" "$paid" "$aseq" 1 "$handoff_now"); rc=${1:-}; why=${2:-exit}
+              set -- $(run_watch_attempt "$id" "$model" "$task" "$cwd" "$t0" "$paid" "$aseq" 1 "$handoff_now"); rc=${1:-}; why=${2:-exit}
               unset DC_SESSION
               [ -z "$rc" ] && { rc=2; why=exit; }
               rmdir "$slot" 2>/dev/null
@@ -2118,15 +2366,16 @@ run_job() {
           else echo "dcq[$id] 上游失敗 rc=${rc}，換下一個模型" >&2; fi
           prevsig=$sig prevmodel=$model ;;
       exit:3|exit:5|exit:6)
-          # M3：契約完整性失敗（3=pin 篡改 5=scope 越界 6=作弊）。worktree 可重置回基線再試下一隻；
-          # 非 worktree 污染無法還原（reset 會連使用者既有改動一起殺），直接停階梯。
+          # M3：契約完整性失敗（3=pin 篡改 5=scope 越界 6=作弊）。worktree 只可回到
+          # preflight/pin 明記的 scope.head；缺 baseline 或清後不能精確確認就停單，
+          # 保留 log、preflight 與 job 診斷，不把下一隻模型派進污染現場。
           noretry="$noretry $model"
-          if grep -q '^WT=' "$jobfile" 2>/dev/null; then
+          if grep -q '^WT=' "$jobfile" 2>/dev/null && cleanup_to_scope_baseline "$cwd" "$DC_PREFLIGHT_DIR"; then
             handoff=""
-            ( cd "$cwd" 2>/dev/null && git reset --hard >/dev/null 2>&1 && git clean -fdx >/dev/null 2>&1 )
-            echo "dcq[$id] rc=${rc}（契約完整性失敗），worktree 已重置回基線，換下一個模型" >&2
+            echo "dcq[$id] rc=${rc}（契約完整性失敗），worktree 已重置回 scope.head baseline（$(cat "$DC_PREFLIGHT_DIR/scope.head" 2>/dev/null)），換下一個模型" >&2
           else
-            echo "dcq[$id] rc=${rc}（契約完整性失敗），非 worktree 污染無法還原，停止階梯" >&2
+            echo 'CLEANUP=failed' >> "$jobfile"
+            echo "dcq[$id] rc=${rc}（契約完整性失敗），缺少可確認的 scope.head baseline 或清場失敗，停止階梯並保留診斷" >&2
             break
           fi ;;
       *) noretry="$noretry $model"; echo "dcq[$id] 驗收未過 rc=${rc}，換下一個模型" >&2 ;;
@@ -2135,7 +2384,7 @@ run_job() {
     # 已重置或停階梯，不交接污染狀態；成功與契約錯沒有下一隻，不算。
     case "$why:$rc" in
       exit:0|exit:2|exit:3|exit:5|exit:6) ;;
-      *) handoff="$(build_handoff "$cwd" "$Q/logs/$id.$(fk "$model").out")" ;;
+      *) handoff="$(build_handoff "$cwd" "$Q/logs/$id.$(fk "$model").out" "$id")" ;;
     esac
     # 飽和停損（借鏡 /research「兩次無新證據即關閉缺口」）：模型真的跑了（slow／spin／驗收未過）
     # 但 cwd 跟上一次嘗試結束時一模一樣，連續 SAT 次就停，不再換模型燒時間。上游失敗不算。
@@ -2166,7 +2415,8 @@ run_job() {
     fail_loud "$id" "$task" "$order" "$rc" "$n" "$vr"
   fi
   mv "$jobfile" "$Q/failed/$id.job"
-  rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"   # 前置檢查憑證與快照只對這張工單有效，結案就收掉（FAIL／取消都走這裡）
+  # 清場失敗是完整性事故：preflight 與工單快照就是事後鑑識材料，不能照一般 FAIL 收掉。
+  grep -q '^CLEANUP=failed' "$jobfile" 2>/dev/null || rm -rf "$DC_PREFLIGHT_DIR" "$Q/.src/$id"   # 前置檢查憑證與快照只對這張工單有效，結案就收掉
   return 1
 }
 
@@ -2240,6 +2490,21 @@ wt_reason() {
 # .git/opencode 是 40B project-id 快取：worktree 會解析到 common gitdir 的同一顆，
 # 舊 schema 撞「no such column: project_id」全滅（fm-harness P0 實測 10 張單）。是快取不是資料，
 # 建立 worktree 時清掉讓 opencode 重建；代價是 project 關聯的舊 session 列表重開。
+# contract 專用：task/ 的未提交契約輸入不阻擋 worktree；其他未提交改動仍視為不適合隔離。
+wt_reason_contract() {
+  local cwd="$1" top line p
+  [ "$WORKTREE" = 1 ] || { echo "DCQ_WORKTREE=0"; return 0; }
+  top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null)" || { echo "cwd 不是 git repo"; return 0; }
+  [ "$top" = "$(cd "$cwd" && pwd -P)" ] || { echo "cwd 不是 repo 根目錄"; return 0; }
+  git -C "$cwd" rev-parse --verify -q HEAD >/dev/null 2>&1 || { echo "repo 還沒有 commit"; return 0; }
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    p="${line:3}"; p="${p##* -> }"
+    case "$p" in task|task/*) ;; *) echo "cwd 有 task/ 外未 commit 的改動"; return 0 ;; esac
+  done <<EOF
+$(git -C "$cwd" status --porcelain 2>/dev/null)
+EOF
+}
 oc_git_cache_gc() {  # $1=任一 repo 內路徑
   local d gd
   d="$(cd "$1" 2>/dev/null && pwd -P)" || return 0
@@ -2267,6 +2532,9 @@ wt_setup() {
   oc_git_cache_gc "$cwd"
   mkdir -p "$Q/.src/$id/wt" || { wt_drop "$cwd" "$wt" "$id"; return 1; }
   sed "s#$(re_esc "$cwd")#$(rp_esc "$wt")#g" "$task" > "$tcopy" || { wt_drop "$cwd" "$wt" "$id"; return 1; }
+  if [ "$(sed -n 's/^CONTRACT=//p' "$job" | head -1)" = 1 ]; then
+    contract_hydrate "$id" "$wt" || { wt_drop "$cwd" "$wt" "$id"; return 1; }
+  fi
   task="$tcopy"
   { grep -v '^TASK=\|^CWD=' "$job"; printf 'TASK=%s\nCWD=%s\nTASK0=%s\nCWD0=%s\nWT=%s\n' "$task" "$wt" "$t0" "$cwd" "$wt"; } > "$job.tmp" \
     && mv "$job.tmp" "$job"
@@ -2323,12 +2591,47 @@ wt_finish() {
   cwd0="$(sed -n 's/^CWD0=//p' "$job")"
   pfd="$Q/.preflight/$id"
   taskf="$(sed -n 's/^TASK=//p' "$job" | tail -1)"
+  if [ "$(sed -n 's/^CONTRACT=//p' "$job" | head -1)" = 1 ] && [ "$rc" != 0 ]; then
+    if ! contract_tree_diff "$id" "$wt" > "$Q/logs/$id.contract-tree.diff" 2>&1; then
+      echo "CONTRACT_VIOLATION=task/
+MERGE=contract-violation" >> "$job"
+      mv "$job" "$Q/failed/$id.job" 2>/dev/null || true
+      wt_drop "$cwd0" "$wt" "$id"
+      rm -rf "$pfd" "$Q/.src/$id"
+      echo "dcq[$id] contract 違反：worker 改動 task/（唯讀輸入），拒絕交付；差異在 logs/$id.contract-tree.diff" >&2
+      return 1
+    fi
+    rm -f "$Q/logs/$id.contract-tree.diff"
+  fi
   if [ "$rc" != 0 ]; then
     wt_drop "$cwd0" "$wt" "$id"
-    rm -rf "$pfd" "$Q/.src/$id"
+    grep -q '^CLEANUP=failed' "$job" 2>/dev/null || rm -rf "$pfd" "$Q/.src/$id"
     return 0
   fi
-  git -C "$wt" add -A >/dev/null 2>&1
+  if [ "$(sed -n 's/^CONTRACT=//p' "$job" | head -1)" = 1 ]; then
+    if ! contract_tree_diff "$id" "$wt" > "$Q/logs/$id.contract-tree.diff" 2>&1; then
+      echo "CONTRACT_VIOLATION=task/
+MERGE=contract-violation" >> "$job"
+      mv "$job" "$Q/failed/$id.job" 2>/dev/null || true
+      wt_drop "$cwd0" "$wt" "$id"
+      rm -rf "$pfd" "$Q/.src/$id"
+      echo "dcq[$id] contract 違反：worker 改動 task/（唯讀輸入），拒絕交付；差異在 logs/$id.contract-tree.diff" >&2
+      return 1
+    fi
+    rm -f "$Q/logs/$id.contract-tree.diff"
+    git -C "$wt" add -A -- . ':(exclude)task' >/dev/null 2>&1
+    if [ -n "$(git -C "$wt" diff --cached --name-only -- task 2>/dev/null)" ]; then
+      echo "CONTRACT_VIOLATION=task-staged
+MERGE=contract-violation" >> "$job"
+      mv "$job" "$Q/failed/$id.job" 2>/dev/null || true
+      wt_drop "$cwd0" "$wt" "$id"
+      rm -rf "$pfd" "$Q/.src/$id"
+      echo "dcq[$id] contract 違反：task/ 進入交付暫存，拒絕交付" >&2
+      return 1
+    fi
+  else
+    git -C "$wt" add -A >/dev/null 2>&1
+  fi
   # 沒有改動也算 PASS（唯讀／報告類工單）：commit 失敗不是錯
   git -C "$wt" -c user.name=dcq -c user.email=dcq@localhost commit -qm "dcq $id" >/dev/null 2>&1 || true
   h="$(hash12 "$cwd0")"
@@ -2370,6 +2673,14 @@ wt_finish() {
   fi
 
   # 整合驗收是信任邊界：固定用 repo 自帶 gate/wo-verify，不吃呼叫端注入的 DC_BIN。
+  if [ "$(sed -n 's/^CONTRACT=//p' "$job" | head -1)" = 1 ]; then
+    if ! contract_hydrate "$id" "$wt"; then
+      echo 'MERGE=unverified' >> "$job"; wt_drop "$cwd0" "$wt" "$id" keep
+      rm -rf "$pfd" "$Q/.src/$id" "$Q/.cwdlock/$h"
+      echo "dcq[$id] merge 後 contract hydrate 失敗：主 checkout 不動，標 MERGE=unverified，分支 dcq/$id 保留" >&2
+      return 0
+    fi
+  fi
   if ( unset DC_BIN; DC_GATE_VERIFY_ONLY=1 DC_GATE_QUIET=1 timeout --kill-after=10 "${DCQ_MERGE_VERIFY_TMO:-600}" "$(dirname "$(readlink -f "$0")")/gate" judge "$taskf" "$wt" "$pfd" ) >"$Q/logs/$id.merge-gate.log" 2>&1; then
     if git -C "$cwd0" merge -q --ff-only "dcq/$id" >/dev/null 2>&1; then
       echo 'MERGED=1' >> "$job"; wt_drop "$cwd0" "$wt" "$id"
@@ -2451,14 +2762,33 @@ claim_one() {
       continue
     fi
     # 乾淨的 git cwd → 切到自己的 worktree，鎖的是 worktree 路徑（必唯一）；否則照舊鎖 cwd 序列
-    # 逐張關 worktree：job 檔有 NOWT=1（入列時 DCQ_WORKTREE=0 記下）就照序列，不切 worktree
-    why="$(sed -n 's/^NOWT=//p' "$Q/running/$id.job" | head -1)"
-    [ "$why" = 1 ] && why="工單指定 DCQ_WORKTREE=0" || why="$(wt_reason "$cwd")"
-    if [ -z "$why" ]; then
-      if wt_setup "$Q/running/$id.job" "$id" "$cwd"; then
+    # 逐張關 worktree：job 檔有 NOWT=1（入列時 DCQ_WORKTREE=0 記下）就照序列，不切 worktree。
+    # contract 相反：隔離是硬契約，worktree/hydrate 建不起來就結案失敗，絕不退回主 checkout。
+    if [ "$(sed -n 's/^CONTRACT=//p' "$Q/running/$id.job" | head -1)" = 1 ]; then
+      why="$(wt_reason_contract "$cwd")"
+      if [ -z "$why" ] && wt_setup "$Q/running/$id.job" "$id" "$cwd"; then
         cwd="$(sed -n 's/^CWD=//p' "$Q/running/$id.job")"
-        echo "dcq[$id] worktree 模式：${cwd}（分支 dcq/${id}）" >&2
-      else why="git worktree add 失敗"; fi
+        echo "dcq[$id] contract worktree 模式：${cwd}（分支 dcq/${id}）" >&2
+      else
+        [ -n "$why" ] || why="git worktree add 或 contract hydrate 失敗"
+        printf 'LAST_RC=2
+TRIED=
+VERIFY_RUNS=0
+CONTRACT_ISOLATION_ERROR=%s
+' "$why" >> "$Q/running/$id.job"
+        mv "$Q/running/$id.job" "$Q/failed/$id.job" 2>/dev/null
+        echo "dcq[$id] contract 隔離建立失敗（${why}）：拒絕執行，不退回主 checkout" >&2
+        continue
+      fi
+    else
+      why="$(sed -n 's/^NOWT=//p' "$Q/running/$id.job" | head -1)"
+      [ "$why" = 1 ] && why="工單指定 DCQ_WORKTREE=0" || why="$(wt_reason "$cwd")"
+      if [ -z "$why" ]; then
+        if wt_setup "$Q/running/$id.job" "$id" "$cwd"; then
+          cwd="$(sed -n 's/^CWD=//p' "$Q/running/$id.job")"
+          echo "dcq[$id] worktree 模式：${cwd}（分支 dcq/${id}）" >&2
+        else why="git worktree add 失敗"; fi
+      fi
     fi
     h="$(hash12 "$cwd")"
     if mkdir "$Q/.cwdlock/$h" 2>/dev/null; then
@@ -2935,7 +3265,7 @@ writes!:$scope
 bash task/verify.sh
 \`\`\`
 EOF
-  DCQ_WORKTREE=0 cmd_add "$task" "$cwd" "$tier"
+  DCQ_CONTRACT=1 cmd_add "$task" "$cwd" "$tier"
 }
 
 # dcq help：觀念總覽，給每次從零開始的 agent 與人看，接著印 usage。只寫機制不寫模型名——名單看 dcq plan／rank。

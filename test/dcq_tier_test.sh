@@ -156,8 +156,9 @@ DCQ_MODELS="kilo/k:free zb" DCQ_ORDER=free dcq add "$T/tasks/slowft1.md" "$T/w1"
 DCQ_MODELS="kilo/k:free zb" DCQ_ORDER=free dcq add "$T/tasks/slowft2.md" "$T/w2" mid >/dev/null 2>&1
 DCQ_MODELS="kilo/k:free zb" DCQ_MODEL_MAX=1 DCQ_AUTORANK=0 DCQ_ALLOWED_FAILS=9 dcq run -j 2 >/dev/null 2>&1
 [ "$(grep '^IN slowft' "$TRACE" | awk '{print $3}' | sort | tr '\n' ' ')" = "kilo/k:free zb " ] && ok "opencode 全忙借 freepool 不排隊" || bad "軟分層：$(grep '^IN slowft' "$TRACE")"
-out="$(DCQ_MODELS="kilo/k:free za" DCQ_AUTORANK=0 dcq plan "$T/tasks/ft2.md" 2>&1)"
-echo "$out" | grep -q '1 免費 opencode：za$' && echo "$out" | grep -q '2 免費 freepool：kilo/k:free$' && ok "plan 分列兩層" || bad "plan 兩層：$out"
+echo "# ft3" > "$T/tasks/ft3.md"   # 未入列、無逐單指定模型：plan 才走兩層；ft2 已逐單指定，plan 會顯示「逐單指定模型」
+out="$(DCQ_POOL_ZEN="kilo/k:free za" DCQ_AUTORANK=0 dcq plan "$T/tasks/ft3.md" 2>&1)"   # DCQ_MODELS 有設時 plan 只印指定清單（審計 F8），改用池變數才看得到兩層
+echo "$out" | grep -Eq '1 免費 opencode：za( |$)' && echo "$out" | grep -q '2 免費 freepool：kilo/k:free$' && ok "plan 分列兩層" || bad "plan 兩層：$out"
 
 # 5c) 派oo（11-23）：只用自有 key 免費層（OO_PROVS 的 provider），全敗就失敗——不碰 zen、kilo、懲罰、訂閱
 printf 'free\topencode-run\tnvidia2/fail\tok\tx\tx\tnvidia2/fail\tany\n' >> "$T/cat/models.tsv"

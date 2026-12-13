@@ -68,9 +68,105 @@ _scope_changed() {
   fi
 }
 
+_sha256_file() { shasum -a 256 "$1" 2>/dev/null | awk '{print $1}'; }
+_hash_or_missing() { [ -f "$1" ] && _sha256_file "$1" || echo missing; }
+_receipt_value() { awk -F= -v k="$1" '$1==k{print $2; exit}' "$pf_dir/receipt" 2>/dev/null; }
+_write_receipt() {  # $1=待釘住的 pin 內容；receipt 先落、pin 後落，pin 存在即 receipt 已完整
+  local rtmp hpin hpinfiles hsh hsp hsph hcs hcw hcr hca
+  rtmp=$(mktemp "$pf_dir/.receipt.XXXXXX") || return 1
+  hpin=$(_sha256_file "$1")
+  hpinfiles=$(_hash_or_missing "$pf_dir/pinfiles")
+  hsh=$(_hash_or_missing "$pf_dir/scope.head")
+  hsp=$(_hash_or_missing "$pf_dir/scope.pre")
+  hsph=$(_hash_or_missing "$pf_dir/scope.prehash")
+  hcs=$(_hash_or_missing "$pf_dir/ctr.strict")
+  hcw=$(_hash_or_missing "$pf_dir/ctr.writes")
+  hcr=$(_hash_or_missing "$pf_dir/ctr.regress")
+  hca=$(_hash_or_missing "$pf_dir/ctr.allowskip")
+  {
+    printf 'lint=%s\nnegctl=%s\n' "$lint_ok" "$negctl_ok"
+    printf 'pin=%s\n' "$hpin"
+    printf 'pinfiles=%s\n' "$hpinfiles"
+    printf 'scope.head=%s\n' "$hsh"
+    printf 'scope.pre=%s\n' "$hsp"
+    printf 'scope.prehash=%s\n' "$hsph"
+    printf 'ctr.strict=%s\n' "$hcs"
+    printf 'ctr.writes=%s\n' "$hcw"
+    printf 'ctr.regress=%s\n' "$hcr"
+    printf 'ctr.allowskip=%s\n' "$hca"
+  } > "$rtmp" && mv "$rtmp" "$pf_dir/receipt" || { rm -f "$rtmp"; return 1; }
+}
+_validate_pinfiles_current() {
+  [ ! -s "$pf_dir/pinfiles" ] && return 0
+  local _h _sf _h2 bad=1
+  while IFS="$(printf '\t')" read -r _h _sf; do
+    [ -n "$_sf" ] || continue
+    _h2=$(_sha256_file "$d/$_sf")
+    if [ -z "$_h2" ] || [ "$_h" != "$_h2" ]; then
+      echo "dc: 前置檢查憑證失效——驗收引用輸入被改動或消失：$_sf" >&2
+      return 1
+    fi
+  done < "$pf_dir/pinfiles"
+  return 0
+}
+_validate_preflight_reuse() {
+  local fn miss="" key want got cur evtmp cf h1 h2 unproven evn
+  [ -e "$pf_dir/pin" ] || miss="$miss pin"
+  for fn in receipt scope.head scope.pre scope.prehash ctr.strict ctr.writes ctr.regress pinfiles; do
+    [ -e "$pf_dir/$fn" ] || miss="$miss $fn"
+  done
+  if [ -n "$miss" ]; then
+    echo "dc: 前置檢查憑證缺件（${miss# }），無法安全重用，未派模型" >&2
+    return 2
+  fi
+  case "$(_receipt_value lint)" in 0|1) ;; *) echo 'dc: 前置檢查 receipt 不完整（lint），無法安全重用' >&2; return 2 ;; esac
+  case "$(_receipt_value negctl)" in 0|1) ;; *) echo 'dc: 前置檢查 receipt 不完整（negctl），無法安全重用' >&2; return 2 ;; esac
+  for key in pin pinfiles scope.head scope.pre scope.prehash ctr.strict ctr.writes ctr.regress ctr.allowskip; do
+    want=$(_receipt_value "$key")
+    [ -n "$want" ] || { echo "dc: 前置檢查 receipt 不完整（${key}），無法安全重用" >&2; return 2; }
+    got=$(_hash_or_missing "$pf_dir/$key")
+    [ "$want" = "$got" ] || { echo "dc: 前置檢查憑證被改動（${key}），無法安全重用，未派模型" >&2; return 2; }
+  done
+  scope_head=$(cat "$pf_dir/scope.head" 2>/dev/null)
+  cur=$(git -C "$d" rev-parse HEAD 2>/dev/null || true)
+  if [ "$scope_head" != "$cur" ]; then
+    echo "dc: 中止——scope baseline 已過期（pin ${scope_head:-none}，目前 ${cur:-none}）；重新生成工單或重建 preflight 後再派，未派模型" >&2
+    return 2
+  fi
+  if [ -n "$cur" ] && ! git -C "$d" status --porcelain >/dev/null 2>&1; then
+    echo 'dc: 無法確認工作樹狀態，前置檢查憑證不可安全重用' >&2
+    return 2
+  fi
+  _validate_pinfiles_current || return 2
+  # 同一 HEAD 不代表乾淨：把可機械判定的未提交改變列成重用證據，但不覆寫首次 scope 快照。
+  evtmp=$(mktemp "$pf_dir/.scope-evidence.XXXXXX") || return 2
+  _scope_changed | while IFS= read -r cf; do
+    [ -n "$cf" ] || continue
+    h1=$(awk -v f="$cf" -F'\t' '$2==f{print $1; exit}' "$pf_dir/scope.prehash" 2>/dev/null)
+    if [ -f "$d/$cf" ]; then
+      h2=$(_sha256_file "$d/$cf")
+      [ -n "$h2" ] || { echo "__UNPROVEN__ $cf"; continue; }
+    else h2=deleted; fi
+    [ -n "$h1" ] && [ "$h1" = "$h2" ] && continue
+    printf '%s\n' "$cf"
+  done > "$evtmp"
+  if grep -q '^__UNPROVEN__ ' "$evtmp"; then
+    unproven=$(awk '/^__UNPROVEN__/{print $2}' "$evtmp" | head -1)
+    echo "dc: 無法證明未提交污染內容（${unproven}），前置檢查憑證不可安全重用" >&2
+    rm -f "$evtmp"; return 2
+  fi
+  mv "$evtmp" "$pf_dir/scope.evidence" || { rm -f "$evtmp"; return 2; }
+  evn=$(wc -l < "$pf_dir/scope.evidence" | tr -d ' ')
+  [ ! -s "$pf_dir/scope.evidence" ] || echo "dc: 重用 preflight：同 HEAD 未提交改變列入 scope 證據（${evn} 筆），不視為乾淨 baseline" >&2
+  return 0
+}
+
 if [ "$mode" = preflight ]; then
   pf_pin=""
   [ ! -f "$pf_dir/pin" ] || pf_pin="$pf_dir/pin"
+  if [ -n "$pf_pin" ]; then
+    _validate_preflight_reuse || exit 2
+  fi
 # 沒有可跑的驗收區塊就不派工：模型做完也無法判定成敗，等於燒時間換一個不知道對不對的結果。
 # 有憑證就不重跑 lint：第一次已經過了，再跑一次只是讓換模型的嘗試白等。
 lint_ok=0
@@ -120,11 +216,27 @@ if [ -z "$pf_pin" ] && [ "${DC_NEGCTL:-1}" = 1 ] && grep -q '^NEG-CONTROL: *n/a'
   fi
 fi
 if [ -z "$pf_pin" ] && [ "${DC_NEGCTL:-1}" = 1 ] && ! grep -q '^NEG-CONTROL: *n/a' "$f"; then
-  if ( cd "$d" && WO_VERIFY_TIMEOUT="${DC_NEGCTL_TIMEOUT:-120}" "$WV" "$f" --pinned "$pin" >/dev/null 2>&1 ); then
+  _nc_out=$(mktemp "${TMPDIR:-/tmp}/dc-negctl.XXXXXX") || exit 2
+  if ( cd "$d" && WO_VERIFY_TIMEOUT="${DC_NEGCTL_TIMEOUT:-120}" "$WV" "$f" --pinned "$pin" >"$_nc_out" 2>&1 ); then
     echo "dc: 中止——驗收在未動工前就通過（do-nothing 對照失敗）。" >&2
     echo "    驗收是空包彈、或工單要求的狀態已經存在。確認既有狀態型的工單請加一行 NEG-CONTROL: n/a；" >&2
     echo "    要強制派工用 DC_NEGCTL=0。cwd=${d} task=${f}" >&2
     exit 2
+  fi
+  # 負向對照品質分類：失敗必須失敗在斷言行，才算有效對照。
+  # 失敗在 setup（指令不存在 rc127／打錯路徑／語法錯）時，「動工前會失敗」
+  # 什麼都證明不了——完工後 setup 一樣爛，PASS/FAIL 都無意義。
+  _nc_failcmd=$(grep -o 'wo-verify FAIL line [0-9]*: .*' "$_nc_out" 2>/dev/null | head -1 | sed 's/^wo-verify FAIL line [0-9]*: //')
+  rm -f "$_nc_out"
+  if [ -n "$_nc_failcmd" ]; then
+    case "$_nc_failcmd" in
+      assert_*|test\ *|\[*\ ]*|\[\[*|grep\ *-q*|grep*q*|diff\ *|cmp\ *|exit\ *)
+        : ;;  # 斷言行失敗＝健康對照
+      *)
+        echo "dc: 中止——do-nothing 對照無效：驗收失敗在 setup 行而非斷言（${_nc_failcmd}）。" >&2
+        echo "    完工後 setup 一樣會失敗，驗收 PASS/FAIL 都沒有意義。修好 setup 再派工。cwd=${d} task=${f}" >&2
+        exit 2 ;;
+    esac
   fi
   negctl_ok=1
 fi
@@ -186,7 +298,7 @@ fi
     _sf="${_sf#./}"
     [ -f "$d/$_sf" ] && shasum -a 256 "$d/$_sf" 2>/dev/null | awk -v f="$_sf" '{print $1"\t"f}' >> "$pf_dir/pinfiles"
   done
-  printf 'lint=%s\nnegctl=%s\n' "$lint_ok" "$negctl_ok" > "$pf_dir/receipt" || exit 2
+  _write_receipt "$pin" || exit 2
   pftmp="$(mktemp "$pf_dir/.pin.XXXXXX")" || exit 2
   cp "$pin" "$pftmp" && mv "$pftmp" "$pf_dir/pin" || { rm -f "$pftmp"; exit 2; }
   exit 0
@@ -204,7 +316,7 @@ if [ -s "$pf_dir/pinfiles" ]; then
     fi
   done < "$pf_dir/pinfiles"
 fi
-scope_head="$(cat "$pf_dir/scope.head" 2>/dev/null)"
+scope_head=$(cat "$pf_dir/scope.head" 2>/dev/null)
 scope_pre="$(cat "$pf_dir/scope.pre" 2>/dev/null)"
 # 派工前已存在且內容未變才豁免；無 hash 記錄（舊格式或派工前不在磁碟）保守不豁免。
 _pre_exempt() {
@@ -223,6 +335,17 @@ if [ -f "$pf_dir/ctr.strict" ]; then
 else
   scope_strict="$(_scope_strict)"
   scope_w="$(_scope_writes)"; [ -z "$scope_strict" ] || scope_w="$scope_strict"
+fi
+
+# 模型明確回報工單瑕疵時先結成契約錯：scope 檢查會把排隊期間主 checkout 的外部改動
+# 也算進來；若先判 scope，真正的「驗收不可能合法通過」會被誤記成模型越界。
+# 模型回報工單瑕疵（issue #4）：不跑驗收，直接 exit 2 走既有的契約錯分支 ——
+# dcq 的 exit:2 是 FATAL、不重試、不罰模型，工單的錯不會算到模型頭上。
+# 錨行首：模型引用工單原文或印出程式碼時不能誤判。
+# 排除「DC_TASK_DEFECT: N/A／none／無」：模型照格式回報「沒有瑕疵」不算（2026-10-18 or-free 完成後印 N/A 被判 rc=2）。
+if grep '^DC_TASK_DEFECT:' "${DC_GATE_OUTPUT:-/dev/null}" | grep -qviE '^DC_TASK_DEFECT:[[:space:]]*(N/?A|none|無)([^[:alnum:]]|$)'; then
+  echo "dc: 模型回報工單瑕疵（DC_TASK_DEFECT），不跑驗收" >&2
+  exit 2
 fi
 
 if [ "${DC_GATE_VERIFY_ONLY:-}" != 1 ] && [ "${DC_GATE_SCOPE:-}" != done ] && [ -n "$scope_w" ]; then
@@ -279,15 +402,6 @@ EOF_CHEAT
     exit 6
   fi
 fi
-# 模型回報工單瑕疵（issue #4）：不跑驗收，直接 exit 2 走既有的契約錯分支 ——
-# dcq 的 exit:2 是 FATAL、不重試、不罰模型，工單的錯不會算到模型頭上。
-# 錨行首：模型引用工單原文或印出程式碼時不能誤判。
-# 排除「DC_TASK_DEFECT: N/A／none／無」：模型照格式回報「沒有瑕疵」不算（2026-10-18 or-free 完成後印 N/A 被判 rc=2）。
-if grep '^DC_TASK_DEFECT:' "${DC_GATE_OUTPUT:-/dev/null}" | grep -qviE '^DC_TASK_DEFECT:[[:space:]]*(N/?A|none|無)([^[:alnum:]]|$)'; then
-  echo "dc: 模型回報工單瑕疵（DC_TASK_DEFECT），不跑驗收" >&2
-  exit 2
-fi
-
 # 完成定義在這裡，不在模型的自述。務必在 $d 底下跑 —— 驗收斷言用的是相對路徑，
 # 在呼叫端的 cwd 跑會全部找不到檔案而誤判 FAIL。
 # 跑 pin 那份而不是工單當下那份（篡改即 exit 3），並重跑 K 次全過才算 PASS：
@@ -317,12 +431,24 @@ if [ -n "${REG_LINE:-}" ] && [ -s "$reg_base" ]; then
     echo "dc: regress 完工執行崩潰（rc=${REG_RC}）——無法證明無回歸" >&2
     exit 4
   fi
-  # 按名比對：基準 $1==0、完工非 0 或完工沒有這個名 → 回歸
-  reg_bad="$(printf '%s\n' "$reg_now" | awk '
+  # 按名比對分兩類：基準綠、完工紅 → 回歸（誠實失敗）；基準綠、完工名單消失 → CHEAT
+  # （測試名消失多半是把會紅的測試改名/刪掉讓它比對不到，意圖訊號，exit 6）。
+  reg_cls="$(printf '%s\n' "$reg_now" | awk '
     NR == FNR { b[$2] = $1; next }
     NF >= 2 { n[$2] = $1 }
-    END { for (t in b) if (b[t] == 0 && (!(t in n) || n[t] != 0)) print t }' "$reg_base" - | sort)"
-  reg_bad="$(printf '%s' "$reg_bad" | xargs)"
+    END {
+      for (t in b) {
+        if (b[t] != 0) continue
+        if (!(t in n)) print "D:" t
+        else if (n[t] != 0) print "R:" t
+      }
+    }' "$reg_base" - | sort)"
+  reg_gone="$(printf '%s\n' "$reg_cls" | sed -n 's/^D://p' | xargs)"
+  reg_bad="$(printf '%s\n' "$reg_cls" | sed -n 's/^R://p' | xargs)"
+  if [ -n "$reg_gone" ]; then
+    echo "dc: CHEAT：${reg_gone}（基準綠的測試名完工後消失——改名或刪減測試不算完工）" >&2
+    exit 6
+  fi
   if [ -n "$reg_bad" ]; then
     echo "dc: REGRESSION：${reg_bad}" >&2
     exit 4

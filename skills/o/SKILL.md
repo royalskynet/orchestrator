@@ -106,7 +106,7 @@ Index：`dcq run [-j N]`（前景，呼叫端死就跟著死）`dcq rank [easy|m
 - 預設實作執行人（2026-12-03 起）＝派devin（`~/.config/ds-claude/policy.conf` order.*=devin；devin-exec 拒絕時改回 `ds-policy.sh set order.default od` 等）；od 是備援（`DCQ_MODELS=od`，Zen 免費 DeepSeek flash 先、Go 訂閱 DeepSeek flash 墊底，全敗即失敗；2026-11-30 使用者定）。只准免費才派of；要訂閱優先才派os。API 墊底要 `DCQ_ALLOW_API=1`，只有這個才問使用者。使用者明說派o／派of／派os／派od 才走對應順序。
 - 機械活、多步工單、能寫成一條驗收的改動，由主 session 主動提出派（預設派devin，備援派od；不套 5 分鐘門檻，分流以 ds-claude 為準），派前不問、不等答覆。goal state 有 `nightnav.authorized` 的批次交 `/nightnav` 夜裡跑。完工由 wo-verify 機械判定，exit code 說了算。
 - ds-run 不再是獨立路線：實作與重試統一走 dcq fallback 階梯；唯讀查詢用 `dcq ask <cwd> <問題>`，跨模型審查用 `dcq review <repo cwd>`，`task/SPEC.md`＋`scope.txt`＋`verify.sh` 契約用 `dcq contract <repo cwd>`。
-- ds-claude 開著時（per-agent 政策，`~/.config/ds-claude/policy.conf`），沒寫 model、Sonnet 級、Haiku 級子代理照 policy 的 `order.<難度>` 改派（host 目前 easy／mid／hard 都是 devin），hook `subagent-redirect.sh` 會擋並給 `ds-dispatch.sh` 指令。`Explore`／`o-worker`／`Plan`／`reviewer` 例外，要留 Claude 子代理的在 prompt 加 `ds-keep`。
+- ds-claude 開著時（per-agent 政策，`~/.config/ds-claude/policy.conf`），沒寫 model、Sonnet 級、Opus 級子代理照 policy 的 `order.<難度>` 改派（host 目前 easy／mid／hard 都是 devin），hook `subagent-redirect.sh` 會擋並給 `ds-dispatch.sh` 指令。`model=haiku` 子代理不攔（設計如此；覆寫檔 `redirect.json` 不加 `rules.haiku`，`redirect-check.sh` 會擋）。`Explore`／`o-worker`／`Plan`／`reviewer` 例外，要留 Claude 子代理的在 prompt 加 `ds-keep`。
 - 含憑證、個資、LCT／CoinW 內容的不送外部 provider，主 session 自己做。codex 只接它專屬的執行位。
 
 ## 查哪裡

@@ -140,7 +140,7 @@ fi
 
 # 斷言閘門：驗收區塊若全是唯讀指令，deep 什麼都沒做
 # wo-verify 也會 rc=0 → verify=pass（2026-09-24 實證）。
-if ! "$WV" "$wo" --dump 2>/dev/null | grep -qE '(^|[;&|[:space:](])(test|\[|\[\[|diff|cmp)[[:space:]]|grep[[:space:]]+-[A-Za-z]*q'; then
+if ! "$WV" "$wo" --dump 2>/dev/null | grep -qE '(^|[;&|[:space:](])(test|\[|\[\[|diff|cmp)[[:space:]]|grep[[:space:]]+-[A-Za-z]*q|assert_(file|absent|grep|nogrep|eq|rc0|rcnz|count)[[:space:]]'; then
   L "驗收區塊無任何會非零退出的斷言（test／[ ]／grep -q／diff）——deep 什麼都沒做也會 verify=pass"
   warn=1; [ -n "$strict" ] && fail_strict=1
 fi
@@ -151,6 +151,52 @@ fi
 if "$WV" "$wo" --dump 2>/dev/null | grep -qE '^[[:space:]]*![[:space:]]'; then
   echo "LINT FAIL: 驗收區塊有 \`! cmd\` 否定斷言——set -e 豁免反轉退出碼，這行永遠不會失敗。改寫成 test -z \"\$(...)\" 或 if cmd; then exit 1; fi"
   fail_bang=1
+fi
+
+# 類別級假綠閘門（exitsink）：bash errexit 豁免是封閉集合，逐一掃「斷言結果被吞」
+# 五型（bang/andor/ortrue/pipe/subst），cond 型誤判率高只 WARN。原則級取代個案級；
+# 實例閘照留（重疊無害，刪除是後續單）。
+XS="$(cd "$(dirname "$(readlink "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)/lint-exitsink"
+[ -x "$XS" ] || XS=$(command -v lint-exitsink 2>/dev/null || true)
+# 白名單文法判定：驗收全由字彙庫呼叫組成 → sink 檢查可略過（字彙庫本身保證可失敗）；
+# 摻自由 bash 的行需前置 `# raw:` 理由（11821：註解只豁免 WARN，不豁免 FAIL）。
+_vocabstat=$("$WV" "$wo" --dump 2>/dev/null | awk '
+  /^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
+  /^[[:space:]]*(set[[:space:]]|cd[[:space:]])/ { next }
+  /^[[:space:]]*(\.|source)[[:space:]].*wo-assert\.sh/ { vocab=1; next }
+  /^[[:space:]]*assert_(file|absent|grep|nogrep|eq|rc0|rcnz|count)[[:space:]]/ { vlines++; next }
+  /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/ { next }
+  { rawlines++; raw=raw NR":"$0 "\n" }
+  END { printf "%d %d %d\n%s", vlines, rawlines, (rawlines==0 && vlines>0) ? 1 : 0, raw }
+')
+_vrawn=$(printf '%s' "$_vocabstat" | head -1 | awk '{print $2}')
+_vrawlist=$(printf '%s' "$_vocabstat" | tail -n +2)
+_vvn=$(printf '%s' "$_vocabstat" | head -1 | awk '{print $1}')
+if [ "${_vrawn:-0}" -gt 0 ] && [ "${_vvn:-0}" -gt 0 ]; then
+  _unmarked=$(printf '%s\n' "$_vrawlist" | grep -v '^$' | while IFS= read -r _l; do
+    printf '%s' "$_l" | grep -q '# raw:' || printf '%s\n' "$_l"
+  done)
+  if [ -n "$_unmarked" ]; then
+    echo 'LINT WARN: 驗收摻自由 bash 且未標 `# raw: 理由`——能改用 wo-assert.sh 字彙就改用：'
+    printf '%s\n' "$_unmarked" | head -3 | sed 's/^/  /'
+    warn=1
+  fi
+fi
+_vpure=$(printf '%s' "$_vocabstat" | head -1 | awk '{print $3}')
+if [ -n "$XS" ] && [ -x "$XS" ] && [ "${_vpure:-0}" != 1 ]; then
+  sinkout=$("$WV" "$wo" --dump 2>/dev/null | bash "$XS" 2>/dev/null)
+  sinkfail=$(printf '%s\n' "$sinkout" | grep '^SINK' | grep -v '^SINKWARN' | grep -v '^SINKnoassert' || true)
+  if [ -n "$sinkfail" ]; then
+    echo 'LINT FAIL: 斷言結果被吞，無法讓驗收失敗（類別級 exitsink）：'
+    printf '%s\n' "$sinkfail" | sed 's/^/  /'
+    fail_sink=1
+  fi
+  printf '%s\n' "$sinkout" | grep '^SINKWARN' | while IFS= read -r wl; do
+    echo "LINT WARN: 斷言在條件位置且區塊內無 exit——可能不會讓驗收失敗：${wl#SINKWARNcond:}"
+    warn=1
+  done
+else
+  echo 'LINT WARN: lint-exitsink 不在，類別級假綠檢查略過'
 fi
 
 # 綁死 HEAD 閘門（fix 11496）：重驗在完工後才跑，那時常已再 commit，git log -1／show HEAD／HEAD~ 會誤判失敗。
@@ -173,6 +219,52 @@ probe=$(awk '
 if [ -n "$probe" ]; then
   echo "LINT WARN: 工單含 API 請求形狀但無探針證據——先 api-probe <url> <keyfile> 貼 http=<code>＋錯誤體（fix 9356）"
   warn=1
+fi
+
+# 連通性 WARN（A3 簡化版）：writes 與驗收斷言引用的路徑若二層目錄前綴全無交集，
+# 這張單多半是兩件不連通的事，可以拆。只做訊號不做硬閘（fable：複雜度不可硬判）。
+_cwhit=$(awk '
+  /^```/ { fence = !fence; next }
+  fence { next }
+  /^[[:space:]]*writes!?[：:]/ {
+    s = $0; sub(/^[[:space:]]*writes!?[：:][[:space:]]*/, "", s); gsub(/[,，、]/, " ", s)
+    n = split(s, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") print a[i]
+  }
+' "$wo")
+_conn=$({
+  printf '%s\n' "$_cwhit"
+  "$WV" "$wo" --dump 2>/dev/null | grep -oE '[A-Za-z0-9_./-]+\.(sh|bash|py|js|ts|md|txt|json|yaml|yml|mjs|cjs|go|rs)' | sort -u
+} | awk -F/ 'NF>1 { print $1"/"$2 } NF==1 && $0!="" { print $0 }' | sort -u)
+if [ -n "$_conn" ] && [ -n "$_cwhit" ]; then
+  _wpfx=$(printf '%s\n' "$_cwhit" | awk -F/ 'NF>1 { print $1"/"$2 } NF==1 { print $1 }' | sed 's|/\*$||' | sort -u)
+  _nhit=0
+  while IFS= read -r _p; do
+    [ -n "$_p" ] || continue
+    printf '%s\n' "$_wpfx" | grep -qxF -- "$_p" && _nhit=$((_nhit+1))
+  done <<EOF2
+$_conn
+EOF2
+  _ntot=$(printf '%s\n' "$_conn" | grep -c .)
+  if [ "${_nhit:-0}" = 0 ] && [ "${_ntot:-0}" -ge 2 ]; then
+    echo "LINT WARN: writes 與驗收引用的路徑群無交集（${_ntot} 群）——可能是不連通的兩件事，考慮拆單"
+    warn=1
+  fi
+fi
+
+# 環境相對值類別閘（A1b）：驗收只能讀工作產物，讀環境相對值完工後必假紅。
+# 一條規則涵蓋 11496（HEAD 族）＋9206（date）＋其餘同類 token；實例 WARN 閘保留重疊。
+_envhit=$("$WV" "$wo" --dump 2>/dev/null | awk '
+  /\$RANDOM/                      { print NR":$RANDOM 每次不同"; next }
+  /\$\(whoami\)|`whoami`/       { print NR":whoami 依機器而異"; next }
+  /-mtime|-newer/                  { print NR":mtime/-newer 依時間而異"; next }
+  /grep[[:space:]].*\$PWD|test[[:space:]].*=[[:space:]]*"?\$PWD|\[[^\]]*\$PWD/ { print NR":$PWD 依工作目錄而異"; next }
+  /(^|[;&|[:space:]])date([[:space:]]|$)/ && !/date -u .*\+/ { print NR":date 輸出依時間而異"; next }
+' | head -5)
+if [ -n "$_envhit" ]; then
+  echo 'LINT FAIL: 驗收讀環境相對值——完工後時間/機器/目錄不同必假紅（類別級 A1b）：'
+  printf '%s\n' "$_envhit" | sed 's/^/  /'
+  echo '  改法：斷言只讀 writes! 產物的內容或 git log --format=%s -N | grep 這類 bounded 查詢'
+  fail_env=1
 fi
 
 # clean-tree 斷言閘門：驗收有 git status --porcelain 但工單沒寫 scratch 放哪，
@@ -245,6 +337,45 @@ if printf '%s\n' "$dump" | grep -q 'date -u'; then
   warn=1
 fi
 
+
+# 驗收∩writes 閘門（fix 12556）：驗收區塊執行 writes! 允許修改的腳本＝工單矛盾，
+# worker 照 spec 改完必被 gate pinfiles 判 exit 3 篡改。與 gate 同一 regex 抽引用。
+_whit=$(awk '
+  /^```/ { fence = !fence; next }
+  fence { next }
+  /^[[:space:]]*writes!?[：:]/ {
+    s = $0; sub(/^[[:space:]]*writes!?[：:][[:space:]]*/, "", s); gsub(/[,，、]/, " ", s)
+    n = split(s, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") print a[i]
+  }
+' "$wo")
+if [ -n "$_whit" ]; then
+  _refs=$(printf '%s\n' "$dump" | grep -oE '(^|[[:space:]])((ba)?sh[[:space:]]+)?(\./)?[A-Za-z0-9_./-]+\.(sh|bash|py)' 2>/dev/null | \
+    sed -E 's/^[[:space:]]*((ba)?sh[[:space:]]+)?//' | sed 's|^\./||' | sort -u)
+  _hit=$(printf '%s\n' "$_refs" | while IFS= read -r _r; do
+    [ -n "$_r" ] || continue
+    printf '%s\n' "$_whit" | grep -qxF -- "$_r" && printf '  %s\n' "$_r"
+  done)
+  if [ -n "$_hit" ]; then
+    echo "LINT FAIL: 驗收區塊執行了 writes! 允許修改的腳本——worker 照 spec 改完必判 exit 3 篡改（fix 12556）："
+    printf '%s\n' "$_hit"
+    echo '  改法：驗收改成驗行為產物，或把腳本移出 writes! 由主 session 自己更新'
+    fail_hit=1
+  fi
+fi
+
+# 執行集∩writes 類別閘（execset，12556 一般化）：不只 .sh/.py 字面——make→Makefile、
+# npm test→package.json、source 參數、直譯器腳本、node --test 全算執行物；writes 用 glob 比對。
+_XS="$(cd "$(dirname "$(readlink "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)/lint-execset"
+[ -x "$_XS" ] || _XS=$(command -v lint-execset 2>/dev/null || true)
+if [ -n "$_whit" ] && [ -n "$_XS" ] && [ -x "$_XS" ]; then
+  _xhit=$(printf '%s\n' "$dump" | bash "$_XS" "$PWD" $_whit 2>/dev/null | grep '^EXEChit:' || true)
+  if [ -n "$_xhit" ]; then
+    echo 'LINT FAIL: 驗收執行物落在 writes! 內——worker 照 spec 改完必判篡改（類別級 execset）：'
+    printf '%s\n' "$_xhit" | sed 's/^EXEChit:/  /'
+    fail_exec=1
+  fi
+fi
+
 [ "${fail_block:-0}" = 1 ] && { echo "LINT FAIL: no runnable 驗收 block"; exit 1; }
 if [ -n "$strict" ]; then
   [ "${fail_syntax:-0}" = 1 ] && echo 'LINT FAIL: 驗收區塊 bash -n 語法錯（或無可跑驗收區塊）' && fail_strict=1
@@ -252,6 +383,10 @@ if [ -n "$strict" ]; then
   [ "${fail_strict:-0}" = 1 ] && exit 1
 fi
 [ "${fail_bang:-0}" = 1 ] && exit 1
+[ "${fail_sink:-0}" = 1 ] && exit 1
+[ "${fail_exec:-0}" = 1 ] && exit 1
+[ "${fail_env:-0}" = 1 ] && exit 1
+[ "${fail_hit:-0}" = 1 ] && exit 1
 [ "${fail_split:-0}" = 1 ] && exit 1
 [ "$warn" -eq 0 ] && echo "LINT OK"
 exit 0
