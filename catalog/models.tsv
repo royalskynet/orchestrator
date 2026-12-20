@@ -42,7 +42,7 @@ free	opencode-run	opencode-go/step-5-preview-free	flaky	calllog 14/215	Go 免費
 free	opencode-run	opencode-go/beam-free	removed	gaps 12 跑 8 過，中位 71s（10-21）	Go 免費；樣本少；12-03 自動移出（go-sync 週掃：上游無）		any
 free	opencode-run	opencode-go/iceman-contributor-free	ok	go-sync 週掃 10-31	Go 免費；自動新增，尚無實測	opencode-go/iceman-contributor-free	any
 free	opencode-run	opencode-go/subq-savant-1.4-free	unverified	go-sync 週掃 12-07	Go 免費；自動新增，尚無實測	opencode-go/subq-savant-1.4-free	any
-free	opencode-run	opencode-go/muse-ember-1.1-free	unverified	go-sync 週掃 12-10	Go 免費；自動新增，尚無實測	opencode-go/muse-ember-1.1-free	any
+free	opencode-run	opencode-go/muse-ember-1.1-free	removed	go-sync 週掃 12-10	Go 免費；自動新增，尚無實測；12-17 自動移出（go-sync 週掃：上游無）		any
 free	opencode-run	opencode-go/longcat-2.5-free	removed	go-sync 週掃 11-10	Go 免費；自動新增，尚無實測；11-23 自動移出（go-sync 週掃：上游無）		any
 free	opencode-run	opencode-go/hy4-flash-free	removed	go-sync 週掃 11-17	Go 免費；自動新增，尚無實測；12-03 自動移出（go-sync 週掃：上游無）		any
 free	opencode-run	opencode-go/hungerg-free	removed	go-sync 週掃 11-25	Go 免費；自動新增，尚無實測；12-03 自動移出（go-sync 週掃：上游無）		any
@@ -136,6 +136,10 @@ sub	opencode-run	opencode-go/hy4-flash	unverified	go-sync 週掃 12-03	Go 訂閱
 sub	opencode-run	opencode-go/step-5	unverified	go-sync 週掃 12-03	Go 訂閱；自動新增，尚無實測	opencode-go/step-5	any
 sub	opencode-run	opencode-go/glm-5.4	unverified	go-sync 週掃 12-04	Go 訂閱；自動新增，尚無實測	opencode-go/glm-5.4	any
 sub	opencode-run	opencode-go/minimax-m4	unverified	go-sync 週掃 12-04	Go 訂閱；自動新增，尚無實測	opencode-go/minimax-m4	any
+sub	opencode-run	opencode-go/deepseek-v4.1-flash-fast	unverified	go-sync 週掃 12-17	Go 訂閱；自動新增，尚無實測	opencode-go/deepseek-v4.1-flash-fast	any
+sub	opencode-run	opencode-go/gemini-decision-2	unverified	go-sync 週掃 12-17	Go 訂閱；自動新增，尚無實測	opencode-go/gemini-decision-2	any
+sub	opencode-run	opencode-go/muse-ember-1.1	unverified	go-sync 週掃 12-17	Go 訂閱；自動新增，尚無實測	opencode-go/muse-ember-1.1	any
+sub	opencode-run	opencode-go/jev-1.16	unverified	go-sync 週掃 12-19	Go 訂閱；自動新增，尚無實測	opencode-go/jev-1.16	any
 sub	omniroute	opencode-go/step-5-preview	ok	calllog 1/1	Go 訂閱		any
 api	opencode-run	opencode/<Zen 付費 80+ 個>	unverified	opencode models	扣 Zen 餘額：Claude／GPT-5～6.1／Gemini 3.x／Grok／Kimi／Qwen3.8-max 等		any
 api	omniroute	openai/*（OpenAI 連線）	unverified	calllog 只有 connection-test	Hermes 語音用 whisper-1／gpt-4o-mini-tts；按量計費		any

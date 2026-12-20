@@ -72,10 +72,20 @@ const WRITE_REDIR = (c) => [...c.matchAll(/&>>?|\d*>>?/g)].some((m) => {
   return t !== '/dev/null' && !/^&\d+$/.test(t);
 });
 export const stripComments = (c) => c.replace(/(^|\s)#[^\n]*/g, '$1');
+// 解釋器把引號內容當程式碼執行（sh|bash|zsh|dash -c、eval、python*/node -e|-c）：這些引數維持現行判定，不放寬。
+const INTERP_ARG = /(?:\b(?:sh|bash|zsh|dash)\b[^\n;&|]*\s-c|\beval\b|\b(?:python[\w.]*|node)\b[^\n;&|]*\s-[ec])\s*$/;
 // 引號內含空白的片段（多半是字串參數）換成等長空白，避免把裡面的派工字樣當成真派工；
 // 不含空白的引號片段（例如 "/abs/wo.md"）保留，實際路徑照常解析。等長替換讓索引不位移。
+// 不含空白但含 < > 的引號內容（例如 grep '<title>[^<]*'）也是資料：只把 < > 清成空白，其餘維持；
+// 但解釋器引數例外（sh -c 'echo>src' 這種仍要照重導向判，保守不放寬）。
 export function stripQuoted(command) {
-  return String(command ?? '').replace(/(['"])((?:\\.|(?!\1)[\s\S])*?)\1/g, (m, q, body) => (/\s/.test(body) ? ' '.repeat(m.length) : m));
+  return String(command ?? '').replace(/(['"])((?:\\.|(?!\1)[\s\S])*?)\1/g, (m, q, body, offset, str) => {
+    if (/\s/.test(body)) return ' '.repeat(m.length);
+    if (!/[<>]/.test(body)) return m;
+    const before = String(str).slice(0, offset).split(/[;&|\n]/).pop();
+    if (INTERP_ARG.test(before)) return m;
+    return q + body.replace(/[<>]/g, ' ') + q;
+  });
 }
 // o 的禁區（o-worker.md：~/.claude/**、.git/config、launchd、憑證、LCT／CoinW 內部資料）→ 無法派
 const FORBIDDEN = /(?:~|\/Users\/[^/\s]+)\/\.claude\/|\.git\/config\b|\blaunchctl\b|LaunchAgents|\.creds\b|\b[A-Z_]*(?:TOKEN|API_KEY|SECRET)\b|\bLCT\b|\bCoinW\b/i;

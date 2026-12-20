@@ -147,13 +147,38 @@ const countDeny = (sid, key) => withLock(stFile(sid), (d) => {
   return { value: state, result };
 });
 
-const TEXT = (what, cwd) => `devin 模式（policy.conf order.default=devin）：主 session 只規劃與裁決，${what}要交給 devin-exec。\n` +
-  '做法：先寫 task/SPEC.md、task/scope.txt、task/verify.sh，再 `bash <ds-claude>/scripts/ds-dispatch.sh <工作目錄> <easy|mid|hard>`（run_in_background）；一次性工單用 `--task <工單.md>`，唯讀問題用 `--ask "問題"`。\n' +
-  'Haiku 能 100% 勝任的單步小活：開 `model: haiku` 子代理做（子代理內不攔）。確實無法派（要即時上下文、碰憑證）：Bash 加 `# deguard:self <理由>`。同一 session 連擋 3 次後放行並記 overridden。' +
-  (what.startsWith('用 Bash')
-    ? `\n相對路徑照 session cwd（${cwd || '/'}）解析，不追蹤指令內的 cd；寫入請改用絕對路徑。\n` +
-      '--task 工單格式見 ~/.claude/skills-archive/deep/SKILL.md「任務檔」段（驗收 fence 區塊＋fence 外「預期：」行＋「## 禁止」段）'
-    : '');
+const DEGUARD_BOUNDARY = '（僅限即時上下文或碰憑證的小修；若被 auto mode 拒絕，代表不該繞，停手回報，不要換法）';
+const DCQ_LOG = () => process.env.DEGUARD_DCQ_LOG || path.join(HOME, '.dcq/logs/runner.log');
+const TIMEOUT_HINT = '提示：近期 devin 派工連續逾時（rc=124）。請回報使用者並建議暫時 ds-policy.sh set order.<難度> od（派完改回）；不要用 deguard:self 或子代理繞過。';
+// 只讀 dcq 日誌尾端約 200 行：最近 2 筆以上工單結尾都是 FAIL rc=124 且含 devin/ 才給提示；讀不到就靜默略過。
+function devinTimeoutHint() {
+  try {
+    const fd = fs.openSync(DCQ_LOG(), 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const len = Math.min(size, 64 * 1024);
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, size - len);
+      const tail = buf.toString('utf8').split('\n').slice(-200);
+      const ends = tail.filter((l) => /\b(?:FAIL|PASS)\b/.test(l) && /\brc=\d+\b/.test(l));
+      const last2 = ends.slice(-2);
+      if (last2.length >= 2 && last2.every((l) => /\bFAIL\b/.test(l) && /\brc=124\b/.test(l) && /devin\//.test(l))) return TIMEOUT_HINT;
+    } finally { fs.closeSync(fd); }
+  } catch {}
+  return '';
+}
+
+const TEXT = (what, cwd) => {
+  const base = `devin 模式（policy.conf order.default=devin）：主 session 只規劃與裁決，${what}要交給 devin-exec。\n` +
+    '做法：先寫 task/SPEC.md、task/scope.txt、task/verify.sh，再 `bash <ds-claude>/scripts/ds-dispatch.sh <工作目錄> <easy|mid|hard>`（run_in_background）；一次性工單用 `--task <工單.md>`，唯讀問題用 `--ask "問題"`。\n' +
+    `Haiku 能 100% 勝任的單步小活：開 \`model: haiku\` 子代理做（子代理內不攔）。確實無法派（要即時上下文、碰憑證）：Bash 加 \`# deguard:self <理由>\`${DEGUARD_BOUNDARY}。同一 session 連擋 3 次後放行並記 overridden。` +
+    (what.startsWith('用 Bash')
+      ? `\n相對路徑照 session cwd（${cwd || '/'}）解析，不追蹤指令內的 cd；寫入請改用絕對路徑。\n` +
+        '--task 工單格式見 ~/.claude/skills-archive/deep/SKILL.md「任務檔」段（驗收 fence 區塊＋fence 外「預期：」行＋「## 禁止」段）'
+      : '');
+  const hint = devinTimeoutHint();
+  return hint ? base + '\n' + hint : base;
+};
 
 // 回傳這條 Bash 寫到的、不屬於規劃路徑的東西；沒有就 null
 function bashWritesOutsidePlan(cmd, cwd) {
@@ -219,7 +244,7 @@ export function devinDecision({ sid, tool, input = {}, cwd = '' }) {
 
 const SUB_TEXT = (agentType, model) => 'devin 模式下只有 Haiku 子代理可寫非規劃路徑。\n' +
   `這個子代理（${agentType || '-'}／${model || 'unknown'}）請把要改的內容整理成規格回報主 session，由主 session 派 \`ds-dispatch.sh\`。\n` +
-  '`task/`、`/tmp` 等規劃路徑不受限；確實無法派可在 Bash 加 `# deguard:self <理由>`。';
+  '`task/`、`/tmp` 等規劃路徑不受限；確實無法派可在 Bash 加 `# deguard:self <理由>`' + DEGUARD_BOUNDARY + '。';
 
 export function devinSubagentDecision(payload = {}) {
   if (!devinModeActive()) return null;

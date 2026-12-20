@@ -213,4 +213,42 @@ assert.equal(run({ agent_id: 'a1' }), '', '預設 shadow，不擋（端到端）
   const e = d(sid(), 'Edit', { file_path: '/work/repo/src/a.js' });
   assert.ok(e?.text && !e.text.includes('session cwd'), '非 Bash 的 deny 不加靜態指引');
 }
+// A：引號內無空白但含 < > 視為資料（只清 < >）；解釋器引數維持保守仍擋
+{ const s = sid();
+  for (const c of [
+    "curl -s https://x.io | grep -oiE '<title>[^<]*|Projects'",
+    "grep -E 'a>b' file.txt",
+    'git commit -qm "x <a@b.c>"',
+    'ls -la 2>&1', 'ls nope 2>/dev/null',
+  ]) assert.equal(d(s, 'Bash', { command: c }), null, `A 放行：${c}`);
+  for (const c of [
+    'echo x > /work/repo/src/a.js',
+    'echo x >> /work/repo/a.md',
+    "sh -c 'echo>/work/repo/src/a.js'",
+    "echo x > '/work/repo/src/a.js'",
+  ]) assert.ok(denied(d(sid(), 'Bash', { command: c })), `A 仍擋：${c}`);
+}
+// C：dcq 日誌尾端最近 2 筆 FAIL rc=124 devin → 追加提示；沒有則不加；讀不到不拋錯
+{ const prev = process.env.DEGUARD_DCQ_LOG;
+  const log = path.join(T, 'runner.log');
+  process.env.DEGUARD_DCQ_LOG = log;
+  try {
+    fs.rmSync(log, { force: true });
+    const noLog = d(sid(), 'Bash', { command: 'echo x > /work/repo/src/b.js' }).text;
+    assert.ok(!/連續逾時/.test(noLog), 'C 無日誌不加提示');
+    fs.writeFileSync(log,
+      'dcq[1-contract-1] FAIL rc=124（試過 1 個模型：devin/swe-2-1-high）\ndcq[2-contract-2] FAIL rc=124（試過 1 個模型：devin/swe-2-1-high）\n');
+    const withLog = d(sid(), 'Bash', { command: 'echo x > /work/repo/src/c.js' }).text;
+    assert.ok(/連續逾時/.test(withLog) && /order\./.test(withLog), 'C 2 筆 rc=124 加提示');
+    // D：deguard:self 說明加界線句
+    assert.ok(/auto mode/.test(withLog), 'D 界線句');
+    fs.writeFileSync(log, 'dcq[1] PASS rc=0\ndcq[2] FAIL rc=124（試過 1 個模型：devin/swe-2-1-high）\n');
+    const mixed = d(sid(), 'Bash', { command: 'echo x > /work/repo/src/d.js' }).text;
+    assert.ok(!/連續逾時/.test(mixed), 'C 最近含非逾時不加提示');
+    fs.rmSync(log, { force: true });
+    assert.equal(d(sid(), 'Bash', { command: 'echo x > /work/repo/src/e.js' }).kind, 'gate', 'C 日誌不存在仍正常擋下');
+  } finally {
+    if (prev === undefined) delete process.env.DEGUARD_DCQ_LOG; else process.env.DEGUARD_DCQ_LOG = prev;
+  }
+}
 console.log('ALL PASS');
