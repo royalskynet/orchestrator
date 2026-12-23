@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# probe-sync — 把每日探測後的池狀態寫進 Ether-secrets，給 M2 更新 OmniRoute 的 go-sub／go-free。
+# 只寫一個檔、只 commit 這個檔（repo 可能有別人未提交的改動）。內容無時間戳以外的易變欄位，
+# 沒變就不 commit、不 push。
+set -euo pipefail
+
+REPO="${PROBE_SYNC_REPO:-$HOME/Ether-secrets}"
+OUT="$REPO/STATE-oc-free-pool.md"
+REL="STATE-oc-free-pool.md"
+
+[ -d "$REPO/.git" ] || { echo "probe-sync: 找不到 git repo $REPO" >&2; exit 1; }
+
+seq="${PROBE_FREE_POOL-deepseek-v4.1-flash-free}"
+sub_pool="${PROBE_SUB_POOL-opencode-go/deepseek-v4.1-flash}"
+rank="$(printf '順序：%s\n懲罰層（免費層之後）：\n訂閱層：%s' "$seq" "$sub_pool")"
+batch="無（清冊與排名已移除）"
+
+# Go 免費層：opencode-go 上游清單（dr oc-probe/bin/go-sync 每天寫，Go 訂閱可 API 調用）裡 *-free 的模型，
+# 給 omniroute-pool-sync 更新 go-free。state 超過 48h 不採用，寫空行讓 pool-sync 不動 go-free。
+# ponytail: 依上游清單不依實打；清單有但叫不到時 chain 會往下一棒，要更準再改看 call_logs 成功率
+go_state="${DCQ_GO_STATE:-$HOME/.dcq/logs/go-models.json}"
+go_free="$(python3 - "$go_state" <<'PY' 2>/dev/null || true
+import json, sys, datetime
+d = json.load(open(sys.argv[1]))
+age = datetime.datetime.now() - datetime.datetime.fromisoformat(d["at"])
+if age.total_seconds() <= 48 * 3600:
+    print(" ".join("opencode-go/" + m for m in d["upstream"] if m.endswith("-free")))
+PY
+)"
+probe_tsv="${PROBE_TSV:-$HOME/.dcq/logs/probe.tsv}"
+
+{
+  printf '%s\n' "# opencode 池狀態（dc/dcq 每日探測）"
+  printf '\n%s\n' "來源機器：M4（host）。產生者：\`opencode-probe/bin/probe-sync\`，每天 06:00 探測後自動跑並 push。"
+  printf '%s\n' "用途：M4／M2 的 \`omniroute-pool-sync.mjs\` 照「訂閱層」「Go 免費層」更新各自 OmniRoute 的 \`go-sub\`／\`go-free\`。"
+  printf '%s\n' "「免費層順序／懲罰層」是 Zen 免費層，**只對 dr（dc/dcq 經 opencode run）有效**：HTTP 直打一律 403 FreeTierError，"
+  printf '%s\n' "不進 OmniRoute 的 chain（fixindex 10694／10700；M4 的 OmniRoute 2026-10-18 已封 Zen，fixindex 10693）。"
+  printf '%s\n' "判讀：探測狀態 OK 才算活著；QUOTA 是額度用完（模型沒壞，06:00 探測常見）；GONE 已下架。"
+  printf '\n%s\n' "最新探測批次：\`$batch\`"
+  printf '\n%s\n' "Go 免費層：$go_free"
+  printf '\n%s\n' "## dcq rank（排序正本）"
+  printf '\n```\n%s\n```\n' "$rank"
+  printf '\n%s\n' "## 最新一批原始探測（TSV：時間 provider 模型 狀態 秒數 原因）"
+  printf '\n```\n'
+  if [ -r "$probe_tsv" ]; then awk -F'\t' -v b="$batch" '$1==b' "$probe_tsv"; fi
+  printf '```\n'
+} > "$OUT.tmp"
+
+mv "$OUT.tmp" "$OUT"
+
+cd "$REPO"
+if git diff --quiet -- "$REL" && ! git ls-files --others --exclude-standard --error-unmatch "$REL" >/dev/null 2>&1; then
+  echo "probe-sync: ${REL} 無變化，不提交"
+  exit 0
+fi
+
+git add -- "$REL"
+git commit -q -m "oc-free-pool: 同步 $batch 探測結果（給 M2 更新 go-sub／go-free）" -- "$REL"
+# M2／其他機器也會推這個 repo：先 rebase 到遠端最新再推（autostash 帶著別人未提交的改動）
+git pull -q --rebase --autostash origin main
+git push -q origin HEAD
+echo "probe-sync: 已推送 ${REL}（${batch}）"
+
+# 11-06 使用者：池有變就推播到 OMB，推給當下最閒的 bot（fleet/idle_bot.py 挑，零 token）；推播失敗不影響同步結果
+FLEET="${FLEET_DIR:-$HOME/OpenBot/Shared/fleet}"
+if [ -z "${PROBE_SYNC_NO_NOTIFY:-}" ] && [ -f "$FLEET/idle_bot.py" ]; then
+  bot="$(cd "$FLEET" && python3 idle_bot.py)"
+  body="$(printf '免費 opencode 層：%s\nGo 免費層：%s\n\n%s' "$seq" "${go_free:-（本週清單未更新）}" "$(printf '%s\n' "$rank" | head -8)")"
+  if printf '%s\n' "$body" | (cd "$FLEET" && python3 notify.py "oc-free-pool-$(date +%F)" "🔎 opencode 免費池有變" "$bot"); then
+    echo "probe-sync: 已推播給 ${bot}"
+  else
+    echo "probe-sync: 推播給 ${bot} 失敗（已進 notify-outbox）"
+  fi
+fi

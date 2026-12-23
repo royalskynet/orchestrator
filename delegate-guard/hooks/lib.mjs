@@ -9,9 +9,7 @@ const HOME = os.homedir();
 export const OFF_FILE = process.env.DEGUARD_OFF_FILE || path.join(HOME, '.claude/delegate-guard.off');
 export const LOG = process.env.DEGUARD_LOG || path.join(HOME, '.claude/logs/delegate-guard.log');
 export const STATE_DIR = process.env.DEGUARD_STATE || path.join(HOME, '.claude/state/delegate-guard');
-export const CASCADE_FILE = process.env.DECIDE_CASCADE_FILE || path.join(HOME, '.jevgate/cascade-callers.json');
 export const PLUGIN_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const CASCADE_TIMEOUT_MS = 4000;
 
 // 閾值（本機 60 transcript 校準，見 DESIGN-v0.2.md）
 export const S1_SUGGEST = 10;
@@ -20,8 +18,7 @@ export const S2_CTX = 100_000;
 export const S2_FACTOR = 0.6;
 export const S3_PATHS = 10;
 export const S4_CHARS = 40_000;
-export const S6_HIT = 3;      // ≥3 判命中；剛好 S6_TIE 分才問 Laya
-export const S6_TIE = 2;
+export const S6_HIT = 3;      // ≥3 判命中
 export const REROUTE_MAX_DENY = 3;   // 同一段最多擋 3 次，之後放行並記 overridden，避免鎖死 session
 
 export const isOff = () => fs.existsSync(OFF_FILE);
@@ -40,9 +37,11 @@ export const isMain = (fileUrl) => fileUrl === new URL(`file://${process.argv[1]
 // S5：沿用 v0.1 regex，拿掉 sed -i／sd、Edit 內文關鍵字與 for/while 批迴圈（回放 60 transcript：迴圈命中 562 次，多為短診斷）
 const DELEGATE_VERB = /\b(?:pnpm|npm|yarn|bun)\s+(?:-r\s+|--filter\s+\S+\s+)?(?:i|install|add|update|up|upgrade|dedupe|audit\s+fix)\b|\bpip3?\s+install\b|\buv\s+(?:sync|add|lock)\b|\bcargo\s+update\b|\bgo\s+get\s+-u\b|\brsync\b|\bmagick\b|\bffmpeg\b/;
 // 全套測試：排除只跑單檔／單測試（pytest 帶 .py 檔、::、-k 都算單跑）
-const FULL_TEST = /\b(?:vitest|jest|mocha)\s+run(?:\s|$)(?![^\n]*(?:\.\w*test\.[jt]s|-t\s|--filter|--testPathPattern|--testNamePattern))|\bpytest\b(?![^\n]*(?:::|\s-k\s|\.py\b))|\bpnpm\s+(?:-r\s+)?test\b(?!\s+[^\s-])|\bnpm\s+test\b(?!\s+[^\s-])|\bphpunit\b(?![^\n]*--filter)|\bcargo\s+test\b|\bgo\s+test\s+\.\/\.\.\./;
+const FULL_TEST = /\b(?:vitest|jest|mocha)\s+run(?:\s|$)(?![^\n]*(?:\.\w*test\.[jt]s|-t\s|--filter|--testPathPattern|--testNamePattern))|\bpytest\b(?![^\n]*(?:::|\s-k\s|\.py\b))|\bpnpm\s+(?:-r\s+)?test\b(?!\s+[^\s-])|\bnpm\s+test\b(?!\s+[^\s-])|\bphpunit\b(?![^\n]*--filter)|\bcargo\s+test\b|\bgo\s+test\s+\.\/\.\.\.|(?:^|[;&|\n]+)\s*(?:\w+=\S+\s+)*(?:(?:bash|sh)(?:\s+-(?!\w*n)\w+)*\s+)?["']?(?:(?:\S*\/)?task\/verify\.sh|(?:\S*\/)?test\/run_all\.sh|(?:\S*\/)?(?:regress|baseline-scan)\.sh)\b["']?|(?:^|[;&|\n]+)\s*wo-verify\b|\bfor\s+\w+\s+in\s+[^;\n]*\*_test\.sh[^;\n]*(?:;\s*|\n\s*)do\s+(?:bash|sh)\s+["']?\$(?:\w+|\{\w+\})["']?/;
 // 派工後在寫文件的指令（deep-run、openmausbot run）也算派工：onPreTool 計次歸零、invalidate 不當成 cwd 寫入
-const DISPATCHED = /\bo-worker\b|(?:^|[\s;&|(/])(?:dcq|dc)\s+(?:add|plan|run|start|wait|status|cancel)\b|DCQ_ORDER=|dispatch-router\/bin\/dcq?\b|(?:^|[\s;&|(/])deep-run\s|(?:^|[\s;&|(/])openmausbot\s+run\b/;  // `cd ~/dev/dispatch-router` 是在改派工系統本身，不算
+const DISPATCHED = /\bo-worker\b|(?:^|[\s;&|(/])(?:dcq|dc)\s+(?:add|plan|run|start|wait|status|cancel)\b|DCQ_ORDER=|dispatch-router\/bin\/dcq?\b|(?:^|[\s;&|(/])deep-run\s|(?:^|[\s;&|(/])openmausbot\s+run\b|herdr-pw\/scripts\/pw\.sh\s+(?:send|verify)\b|(?:^|[\s;&|(/])pw\s+(?:send|verify)\b/;  // `cd ~/dev/dispatch-router` 是在改派工系統本身，不算
+// o-run 只認指令位置（行首或 shell 分隔子後；可用 bash/sh 呼叫，可帶行首環境變數），且至少要帶 repo 與工單目錄兩個參數。
+const ORUN_DISPATCH = /(?:^|[;&|(\n])\s*(?:(?:\w+=\S+)\s+)*(?:(?:bash|sh)\s+)?(?:\S+\/)?o-run(?:\s+[^\s;&|]+){2,}(?=\s|$|[;&|)])/;
 const DISPATCH_WRITE = /^(\s*(?:\w+=\S*\s+)*)(?:(?:deep-run\s+([^\s;&|]+)(?:\s+([^\s;&|]+))?)|(?:dcq\s+add\s+([^\s;&|]+)(?:\s+([^\s;&|]+))?)|openmausbot\s+run\b)/;
 // 派工指令的寫入位置：deep-run／dcq add 的 cwd 參數；openmausbot run 在本機 cwd 不寫檔 → []。
 // 同時含其他非唯讀段（`deep-run …; rm x`）或寫法認不得 → null（呼叫端退回保守的 cwd）。
@@ -89,6 +88,7 @@ export function stripQuoted(command) {
 }
 // o 的禁區（o-worker.md：~/.claude/**、.git/config、launchd、憑證、LCT／CoinW 內部資料）→ 無法派
 const FORBIDDEN = /(?:~|\/Users\/[^/\s]+)\/\.claude\/|\.git\/config\b|\blaunchctl\b|LaunchAgents|\.creds\b|\b[A-Z_]*(?:TOKEN|API_KEY|SECRET)\b|\bLCT\b|\bCoinW\b/i;
+const stripClaudePath = (s) => String(s ?? '').replace(/(?:~|\/Users\/[^/\s]+)\/\.claude\//g, '');
 const SELF_MARK = /#\s*deguard:self\b\s*(.*)$/m;
 const RUNNER = /(?:^|\/)scripts\/verify\.mjs\b/;
 export const WRITE_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit']);
@@ -141,7 +141,16 @@ export function redirectTargets(command, cwd = '') {
   });
   return targets.length && isReadOnly(rest) ? targets : null;
 }
-export const isDispatchedCmd = (command) => DISPATCHED.test(stripQuoted(command));
+const REDIR_WORD = /(^|\s)\d*(?:&>>?|<<<|<<-?|<>|>>?|>&|<&|<)\s*[^\s;&|()]+/g;
+const REDIR_OP = /(^|\s)\d*(?:&>>?|<<<|<<-?|<>|>>?|>&|<&|<)(?=\s|$|[;&|()])/g;
+const stripRedirectWords = (s) => s.replace(REDIR_WORD, '$1').replace(REDIR_OP, '$1');
+const maskQuoted = (command) => String(command ?? '').replace(/(['"])((?:\\.|(?!\1)[\s\S])*?)\1/g, (m, q, body) => body.replace(/[\s;&|()<>#]/g, 'x'));
+const orunScanText = (command) => stripRedirectWords(stripComments(maskQuoted(command)).replace(HEREDOC, '$3')).replace(/\\[\s\S]/g, 'xx');
+const isORunDispatchCmd = (command) => ORUN_DISPATCH.test(orunScanText(command));
+export const isDispatchedCmd = (command) => {
+  const q = stripQuoted(command);
+  return DISPATCHED.test(q) || ORUN_DISPATCH.test(orunScanText(command));
+};
 export const isRunnerCmd = (command) => RUNNER.test(String(command ?? ''));
 export const selfReason = (command) => { const m = SELF_MARK.exec(String(command ?? '')); return m ? (m[1].trim() || '(未寫理由)') : null; };
 export const targetPath = (input) => String(input?.file_path ?? input?.notebook_path ?? '');
@@ -173,18 +182,21 @@ export function scoreTask(prompt) {
 
 // —— session 狀態：一段＝一則使用者訊息到下一則 ——
 export function newState() {
-  return { seg: 0, prompt: '', calls: 0, s6: false, suggested: false, noneNoted: false, bigOutputs: 0, paths: {}, read: [], reroute: null };
+  return { seg: 0, prompt: '', calls: 0, s6: false, suggested: false, suggestedOnce: false, noneNoted: false, bigOutputs: 0, paths: {}, read: [], reroute: null };
 }
 
+// 一段結束：段內旗標歸零，但 session 層的 suggestedOnce 保留（整個 session 最多提示一次）
 export function onPrompt(st, prompt) {
-  return { ...newState(), seg: st.seg + 1, prompt: String(prompt ?? '').slice(0, 8000) };
+  return { ...newState(), seg: st.seg + 1, suggestedOnce: st.suggestedOnce, prompt: String(prompt ?? '').slice(0, 8000) };
 }
 
 // 改派三類：none＝無法派、full＝全權派、partial＝部分派。禁區優先，再看明示自做、即時上下文。
 export function classify({ via, tool, input, st }) {
   const cmd = tool === 'Bash' ? String(input.command ?? '') : '';
   const p = targetPath(input);
-  if (isForbidden(cmd) || isForbidden(p) || isForbidden(st.prompt)) return { cls: 'none', why: 'o 禁區（~/.claude、.git/config、launchd、憑證、LCT／CoinW）' };
+  const fullTest = hardKeyword(cmd) === 'full-test';
+  const scan = (x) => isForbidden(fullTest ? stripClaudePath(x) : x);
+  if (scan(cmd) || scan(p) || scan(st.prompt)) return { cls: 'none', why: 'o 禁區（~/.claude、.git/config、launchd、憑證、LCT／CoinW）' };
   const self = selfReason(cmd);
   if (self !== null) return { cls: 'none', why: `明示自做：${self}` };
   if (WRITE_TOOLS.has(tool) && st.read.includes(p) && !st.s6) return { cls: 'none', why: '即時上下文（本段已讀過這個檔、任務層沒命中）' };
@@ -199,9 +211,11 @@ export function onPreTool(st, { tool, input = {}, ctx = null, cwd = '', sid = ''
   const cmd = tool === 'Bash' ? String(input.command ?? '') : '';
 
   if (isRunnerCmd(cmd)) return { st, action: { kind: 'allow', via: 'verify-runner' } };
-  // 派子代理或 dcq：本段從這裡重新計數（改派要求要等 PostToolUse 確認派出才解除）
+  // 派子代理或 dcq：本段從這裡重新計數（改派要求要等 PostToolUse 確認派出才解除）。
+  // o-run 沒有完工 hook，PreToolUse 看到指令就解除改派要求，且不得掛 pending。
   if (AGENT_TOOLS.has(tool) || isDispatchedCmd(cmd)) {
-    return { st: { ...st, calls: 0, paths: {}, suggested: false }, action: { kind: 'allow', via: AGENT_TOOLS.has(tool) ? `agent:${input.subagent_type ?? '?'}` : 'dispatched' } };
+    if (isORunDispatchCmd(cmd) && st.reroute) st = { ...st, reroute: { ...st.reroute, cleared: 'dispatched' } };
+    return { st: { ...st, calls: 0, paths: {}, suggested: false, suggestedOnce: st.suggestedOnce }, action: { kind: 'allow', via: AGENT_TOOLS.has(tool) ? `agent:${input.subagent_type ?? '?'}` : 'dispatched' } };
   }
   // 已派未回（issue #2）：計數與判定凍結，等 worker 回來（subagent-stop／dcq job 完工）才恢復
   if (st.reroute?.pending) return { st, action: null };
@@ -243,6 +257,8 @@ export function onPreTool(st, { tool, input = {}, ctx = null, cwd = '', sid = ''
 
   if (!st.suggested && st.calls >= suggestAt) {
     st.suggested = true;
+    if (st.suggestedOnce) return { st, action: null };
+    st.suggestedOnce = true;
     return { st, action: { kind: 'suggest', via: `S1 ${st.calls}≥${suggestAt}${scale < 1 ? '(S2)' : ''}`, text: suggestText(`本段已 ${st.calls} 次工具呼叫`) } };
   }
   return { st, action: null };
@@ -255,6 +271,8 @@ export function onPostTool(st, { tool = '', input = {}, responseChars = 0 }) {
   st = { ...st, bigOutputs: st.bigOutputs + 1 };
   if (st.bigOutputs < 2 || st.suggested) return { st, action: null };
   st.suggested = true;
+  if (st.suggestedOnce) return { st, action: null };
+  st.suggestedOnce = true;
   return { st, action: { kind: 'suggest', via: `S4 ${st.bigOutputs}次>${S4_CHARS}字`, text: suggestText(`本段第 ${st.bigOutputs} 次工具輸出超過 ${S4_CHARS} 字`) } };
 }
 
@@ -266,21 +284,19 @@ export const onWorkerBack = (st) => (st.reroute?.pending ? { ...st, reroute: { .
 
 // —— 動作文字 ——
 export const suggestText = (why) => [
-  `delegate-guard 建議派 o（${why}）：剩下的機械部分看起來量大、難度低，派出去比在主 session 做省。`,
-  '建議：把剩下的工作寫成自含工單（目標、工作目錄絕對路徑、`## 驗收` 區塊內一條會失敗的 bash 指令），交 o-worker subagent，主 session 只收結論，完工後照 hook 給的指令重驗。',
-  '小修、要來回迭代、或很依賴本段上下文的，留在主 session 做也合理，自行判斷。',
+  `delegate-guard 建議派工（${why}）：剩下的機械工作量大、難度低，派給 o-run 比在主 session 做省。`,
+  '可照抄：/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]（本 session 不再提示）',
 ].join('\n');
 
 const noneText = (via, why) => `delegate-guard：這段已達改派線（${via}），但判定無法派——${why}。留在主 session 做，本段不再提示。`;
 
 const ACCEPT_FORMAT = [
-  '工單（Agent prompt）必須含：',
-  '  工作目錄：<絕對路徑>',
-  '  ## 驗收',
-  '  ```bash',
-  '  <開工前會失敗、完工後會過的斷言；不可只有 echo／true／|| true>',
-  '  ```',
-  '沒有驗收區塊的派工會被擋。完工後 hook 會給一條重驗指令，主 session 要自己跑，不採信 o 的自述。',
+  '派工三步（派前不問、不等答覆）：',
+  '1. 建工單目錄 ~/.local/share/o/tickets/<名稱>/，在裡面寫 SPEC.md。',
+  '2. 同目錄寫 verify.sh：放開工前會失敗、完工後會過的斷言；不可只有 echo／true／|| true。',
+  '3. 用背景執行跑，下一行逐字照用（把 <repo> 與 <工單目錄> 換成實際值）：',
+  '/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]',
+  '完工後主 session 要自己重跑 verify.sh，不採信執行器自述。',
 ];
 
 export function rerouteText({ via, cls, why, tool, input, cwd, prompt, sid }) {
@@ -289,11 +305,10 @@ export function rerouteText({ via, cls, why, tool, input, cwd, prompt, sid }) {
     ? `全權派（${why}）：本段剩下的工作整包派出，目標＝使用者原話（全文 ${goalFile(sid)}）：${String(prompt || '').slice(0, 1500).replace(/\s+/g, ' ')}`
     : `部分派（${why}）：只派「被擋的這一動＋同類剩下的批次」，設計取捨、找根因留在主 session。`;
   return [
-    `delegate-guard 直接改派（${via}）：這一動不在主 session 執行，改派 o-worker。`,
+    `delegate-guard 直接改派（${via}）：這一動不在主 session 執行，改用 o-run 派工。`,
     scope,
     `被擋的這一動：${what.replace(/\s+/g, ' ')}`,
     `工作目錄：${cwd || '(填絕對路徑)'}`,
-    '下一個工具呼叫就用 Agent(subagent_type: "o-worker") 派出去，派前不問、不等答覆。',
     ...ACCEPT_FORMAT,
     '確實無法派（要判斷力、要本段即時上下文、碰憑證）：Bash 指令加 `# deguard:self <理由>` 重送。',
   ].join('\n');
@@ -320,39 +335,7 @@ export function contextTokens(transcriptPath) {
 }
 export const usageTokens = (u) => (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
 
-// —— System 1（Laya，免費，127.0.0.1）：只在 UserPromptSubmit 當 S6 平手裁判 ——
 function readJson(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-export function cascadeUrl() {
-  const j = readJson(CASCADE_FILE, {});
-  const u = j['delegate'] ?? j['route-judge'] ?? j['decide'];
-  return typeof u === 'string' && /^http:\/\/127\.0\.0\.1:\d+\/?$/.test(u) ? u.replace(/\/+$/, '') : '';
-}
-
-// 回 'delegate' | 'self' | null（判不下：ABSTAIN、低信心、格式不對）。呼叫端 null 一律放行。
-export async function askSystemOne(url, userRequest, fetchImpl = fetch) {
-  const res = await fetchImpl(`${url}/v1/systemone`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-jev-caller': 'delegate-guard', 'x-jev-mode': 'laya-only' },
-    body: JSON.stringify({
-      state: { user_request: String(userRequest).slice(0, 300) },
-      questions: {
-        delegate: {
-          type: 'noul',
-          instructions: 'A user gave this task to a coding agent. Should the agent delegate the work to a cheaper background executor instead of doing it in its main session? Yes when it takes over 5 minutes or is high-volume, low-difficulty mechanical work: dependency upgrades, full test suites, batch edits across many files, data moves, format conversion, templated file generation. No when it is a question, a short fix, needs judgment (design trade-offs, root-cause hunting), or touches credentials.',
-          criteria: { true: 'yes — long or high-volume and low difficulty', false: 'no — short, a question, or needs judgment' },
-        },
-      },
-    }),
-    signal: AbortSignal.timeout(CASCADE_TIMEOUT_MS),
-  });
-  if (res.status === 503) return null;
-  if (!res.ok) throw new Error(`cascade ${res.status}`);
-  const a = (await res.json())?.answers?.delegate?.noul;
-  if (typeof a !== 'number') return null;
-  if (a >= 0.65) return 'delegate';
-  if (a <= 0.35) return 'self';
-  return null;
-}

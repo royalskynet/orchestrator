@@ -163,7 +163,6 @@ XS="$(cd "$(dirname "$(readlink "$0" 2>/dev/null || printf '%s' "$0")")" && pwd)
 _vocabstat=$("$WV" "$wo" --dump 2>/dev/null | awk '
   /^[[:space:]]*$/ || /^[[:space:]]*#/ { next }
   /^[[:space:]]*(set[[:space:]]|cd[[:space:]])/ { next }
-  /^[[:space:]]*(\.|source)[[:space:]].*wo-assert\.sh/ { vocab=1; next }
   /^[[:space:]]*assert_(file|absent|grep|nogrep|eq|rc0|rcnz|count)[[:space:]]/ { vlines++; next }
   /^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=/ { next }
   { rawlines++; raw=raw NR":"$0 "\n" }
@@ -177,7 +176,7 @@ if [ "${_vrawn:-0}" -gt 0 ] && [ "${_vvn:-0}" -gt 0 ]; then
     printf '%s' "$_l" | grep -q '# raw:' || printf '%s\n' "$_l"
   done)
   if [ -n "$_unmarked" ]; then
-    echo 'LINT WARN: 驗收摻自由 bash 且未標 `# raw: 理由`——能改用 wo-assert.sh 字彙就改用：'
+    echo 'LINT WARN: 驗收摻自由 bash 且未標 `# raw: 理由`——能改用內建斷言字彙就改用：'
     printf '%s\n' "$_unmarked" | head -3 | sed 's/^/  /'
     warn=1
   fi

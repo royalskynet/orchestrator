@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+set -u
+self="${BASH_SOURCE[0]}"
+while [ -L "$self" ]; do
+  d="$(cd -P "$(dirname "$self")" && pwd)"
+  t="$(readlink "$self")"
+  case "$t" in /*) self="$t" ;; *) self="$d/$t" ;; esac
+done
+root="$(cd -P "$(dirname "$self")/.." && pwd)"
+[ $# -ge 2 ] && [ $# -le 3 ] || exit 2
+exec_name="${3:-devin}"
+case "$exec_name" in devin|od) ;; *) exit 2 ;; esac
+stall="${O_STALL_S:-600}"
+case "$stall" in ''|*[!0-9]*) stall=600 ;; esac
+[ "$stall" -ge 1 ] 2>/dev/null && [ "$stall" -le 600 ] 2>/dev/null || stall=600
+descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
+devin_progress() {
+  local n=0 f p
+  for p in $(descendants "$1"); do for f in "${HOME:-}"/.local/share/devin/cli/logs/devin_*_"$p".log; do
+    [ ! -e "$f" ] || n=$((n + $(grep -Ec 'Saved [0-9]+ message nodes|Permission decision for tool|GetChatMessage|toolbox::tools' "$f" 2>/dev/null)))
+  done; done
+  echo "$n"
+}
+[ -d "$1" ] && [ -d "$2" ] || exit 2
+repo="$(cd -P "$1" && pwd)" || exit 2
+ticket="$(cd -P "$2" && pwd)" || exit 2
+git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || exit 2
+[ -f "$ticket/SPEC.md" ] && [ -f "$ticket/verify.sh" ] || exit 2
+[ -f "$root/executor-rules.md" ] || exit 2
+branch="o-$(basename "$ticket")"
+default_branch="$(wt -C "$repo" config state default-branch 2>/dev/null)" || exit 2
+[ -n "$default_branch" ] || exit 2
+log="$ticket/o-run.log"
+: >> "$log"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+cp "$ticket/verify.sh" "$work/verify.sh"
+copy="$work/verify.sh"
+rules="$root/executor-rules.md"
+spec="$ticket/SPEC.md"
+reviewer="${O_REVIEWER:-$root/skills/o/scripts/reviewer.sh}"
+fallback_model="${O_DEVIN_FALLBACK:-deepseek-v4-flash-high}"
+devin_model="swe-2-1-high"; fallback_active=0
+quota_re='^(Agent error|Error|error): .*(Reached free model rate|[Rr]ate limit|[Qq]uota (exceeded|reached)|[Uu]sage limit)'
+wt_path() {
+  git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{p=substr($0,10)} $0=="branch "b{print p; exit}'
+}
+w="$(wt_path)"
+fresh=0
+if [ -z "$w" ]; then
+  wt -C "$repo" switch -y --no-cd -c "$branch" >> "$log" 2>&1 || exit 2
+  w="$(wt_path)"
+  [ -n "$w" ] || exit 2
+  fresh=1
+fi
+vout="$work/verify.out"
+run_verify() {
+  ( cd "$w" && timeout -k 10 600 bash "$copy" ) < /dev/null > "$vout" 2>&1
+  local rc=$?
+  cat "$vout" >> "$log"
+  return $rc
+}
+if [ "$fresh" = 1 ] && run_verify; then
+  wt -C "$repo" remove -y --foreground -D --force "$branch" >> "$log" 2>&1
+  exit 4
+fi
+base="$(cat "$rules")
+
+$(cat "$spec")
+
+不要 commit、不要 push，驗收由外部執行"
+if [ "$exec_name" = devin ]; then
+  h="${HOME:-}"
+  [ -n "$h" ] && [ -d "$h" ] && h="$(cd -P "$h" && pwd)"
+  profile="(version 1)(allow default)(deny file-read* file-write* (subpath \"$h/.claude/projects\"))(deny file-read* file-write* (subpath \"$h/.creds\"))(deny file-read* file-write* (subpath \"$h/.ssh\"))"
+fi
+run_exec() {
+  local pid basepc seen last change tick pc msg rc prompt
+  prompt="$1"
+  while :; do
+    basepc=$(( $(wc -c < "$log") + 1 ))
+    if [ "$exec_name" = devin ]; then
+      ( cd "$w" && exec timeout -k 10 1200 sandbox-exec -p "$profile" devin --permission-mode dangerous --respect-workspace-trust false --model "$devin_model" -p "$prompt" ) < /dev/null >> "$log" 2>&1 &
+    else
+      m="opencode/deepseek-v4.1-flash-free"
+      [ "$2" = 2 ] && m="opencode-go/deepseek-v4.1-flash"
+      ( cd "$w" && OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_CONFIG_CONTENT='{"permission":{"skill":"deny"},"plugin":["@hamzaabili/opencode-sandbox@0.3.0"]}' exec timeout -k 10 1200 opencode run --auto -m "$m" "$prompt" ) < /dev/null >> "$log" 2>&1 &
+    fi
+    pid=$!
+    seen=0; last=0; change=$SECONDS; tick=0
+    while kill -0 "$pid" 2>/dev/null; do
+      sleep 1
+      kill -0 "$pid" 2>/dev/null || break
+      tick=$((tick + 1))
+      [ $((tick % 2)) -eq 0 ] || continue
+      if [ "$exec_name" = od ]; then pc=$(tail -c +"$basepc" "$log" 2>/dev/null | awk '!x[$0]++{n++} END{print n+0}'); else pc="$(devin_progress "$pid")"; fi
+      [ "$pc" -le 0 ] || seen=1
+      if [ "$pc" -gt "$last" ]; then last="$pc"; change="$SECONDS"; fi
+      if kill -0 "$pid" 2>/dev/null && [ $((SECONDS - change)) -ge "$stall" ] && { [ "$exec_name" = od ] || [ "$seen" = 1 ]; }; then
+        msg="o-run：worker 連續 $stall 秒沒有新進展，提早停止"
+        echo "$msg" | tee -a "$log"
+        kill -TERM "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+        return 0
+      fi
+    done
+    wait "$pid" 2>/dev/null
+    rc=$?
+    if [ "$exec_name" = devin ] && [ "$rc" -ne 0 ] && [ "$fallback_active" = 0 ] && [ "$fallback_model" != off ] && tail -c +"$basepc" "$log" 2>/dev/null | grep -Eq "$quota_re"; then
+      fallback_active=1; devin_model="$fallback_model"
+      msg="o-run：swe-2-1-high 沒額度，改由 $fallback_model 接手"
+      echo "$msg" | tee -a "$log"
+      prompt="$prompt"$'\n\n前一位執行人因額度用完中途停止，工作區已有部分成果。先看 git status 與 git diff，接著做完，不要重做或還原。'
+      continue
+    fi
+    return "$rc"
+  done
+}
+
+finish() {
+  if [ ! -f "$ticket/reviewed" ]; then
+    git -C "$w" add -A >> "$log" 2>&1
+    git -C "$w" commit -qm "o-run work" >> "$log" 2>&1 || true
+    rout="$work/review.out"
+    ( cd "$w" && "$reviewer" "$w" --spec "$spec" --diff "git diff $default_branch...HEAD" ) < /dev/null > "$rout" 2>&1
+    cat "$rout" >> "$log"
+    if grep -qE 'VERDICT: (APPROVE|REJECT)' "$rout"; then
+      : > "$ticket/reviewed"
+      if grep -q 'VERDICT: REJECT' "$rout"; then
+        cat "$rout"
+        exit 5
+      fi
+    else
+      echo "警告：審查未產生裁決，繼續合併" >&2
+    fi
+  fi
+  if wt -C "$w" --config-set "pre-merge.verify=\"timeout -k 10 600 bash $copy\"" merge -y "$default_branch" < /dev/null >> "$log" 2>&1; then
+    exit 0
+  fi
+  exit 1
+}
+run_exec "$base" 1
+if run_verify; then finish; fi
+prompt2="$base
+
+$(tail -n 60 "$vout")"
+run_exec "$prompt2" 2
+if run_verify; then finish; fi
+echo "$w"
+exit 1

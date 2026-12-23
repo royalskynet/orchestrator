@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""go-sync（oc-probe 選配，原 agent-tools/opencode-go-sync.py）: OpenCode Go 上游模型清單 → dr（dcq）訂閱層名單。不動 OmniRoute。
+"""go-sync（oc-probe 選配，原 agent-tools/opencode-go-sync.py）: OpenCode Go 上游模型清單 → state，供 dcq 判斷模型是否仍列在上游。不動 OmniRoute。
 2026-10-07 起因：muse-spark-1.x-contributor 在 Go 清單還列著但實打回空回應(502)、space-bunny-free 從 Go 下架。
 2026-10-21 改：OmniRoute 內 OC 模型 10-20 已全刪（go-sub/go-free 不存在），本腳本只寫 state 給 dcq，不讀寫 OmniRoute。
-- 每天（SCAN_EVERY_D，11-06 起由 7 改 1：Go 免費模型會輪換，週掃會漏）抓一次 /zen/go/v1/models，寫 state（upstream、first_seen、at）；dcq 讀它增減訂閱層與兜底層的 opencode-go/*-free（≤8 天才採用）。
+- 每天（SCAN_EVERY_D，11-06 起由 7 改 1：Go 免費模型會輪換，週掃會漏）抓一次 /zen/go/v1/models，寫 state（upstream、first_seen、at）；dcq 用它判斷 opencode-go 模型是否仍列在上游。
 - 推文由 oc-probe x（每 4h）讀，本腳本不讀（2026-10-21 移除，避免同一則推兩次）。
-由 oc-probe daily（每天 06:00）呼叫，未滿 7 天直接結束。零 token：不叫 LLM，不實打模型。
+由 oc-probe daily（每天 06:00）呼叫，未滿 SCAN_EVERY_D 天直接結束。零 token：不叫 LLM，不實打模型。
 絕不印任何憑證值。用法：go-sync [--dry-run] [--scan] [--selftest]
 """
-import os, json, shutil, subprocess, sys, urllib.request, urllib.error
+import os, json, sys, urllib.request, urllib.error
 from datetime import datetime, timedelta
 
 H = os.path.expanduser
@@ -30,7 +30,7 @@ def scan_due(last_at, now, force=False):
 
 def scan_diff(prev, upstream, first_seen_prev, today):
     """純函式。回 (added, removed, first_seen)。
-    first_seen：dcq 用它判斷訂閱層新模型。首次寫入時既有模型一律 base（不自動收），之後新出現的記當天日期。"""
+    first_seen：舊 state 相容欄位。首次寫入時既有模型一律 base，之後新出現的記當天日期。"""
     added = sorted(upstream - prev) if prev else []
     removed = sorted(prev - upstream)
     fs = first_seen_prev
@@ -67,33 +67,26 @@ def http(url, body=None, tok=None, method=None, timeout=90):
 
 
 def scan(saved, dry):
-    """週掃描。回 (rc, lines)。"""
+    """掃描。回 (rc, lines)。"""
     c, b = http(UPSTREAM, timeout=30)
     if c != 200:
         log('upstream /models http', c)
-        return 1, [f'Go /models 抓取失敗 http {c}，本週未更新，明天再試']
+        return 1, [f'Go /models 抓取失敗 http {c}，本次未更新，明天再試']
     upstream = {x['id'] for x in json.loads(b)['data']}
     today = datetime.now().date().isoformat()
     added, removed, first_seen = scan_diff(set(saved.get('upstream', [])), upstream, saved.get('first_seen'), today)
     log('upstream', len(upstream), 'added', added, 'removed', removed)
     lines = []
     if added:
-        lines.append('上架 ' + ', '.join(added) + ('（dcq 自動接尾：-free 進兜底層、其餘進訂閱層）'))
+        lines.append('上架 ' + ', '.join(added) + '（已寫進 state）')
     if removed:
-        lines.append('下架 ' + ', '.join(removed) + '（dcq 訂閱層／兜底層自動移出）')
+        lines.append('下架 ' + ', '.join(removed) + '（已寫進 state）')
     if dry:
         log('dry-run，不寫入 state')
         return 0, lines
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     json.dump({'date': today, 'upstream': sorted(upstream), 'first_seen': first_seen, 'at': datetime.now().isoformat()},
               open(STATE, 'w'), indent=1)
-    # 2026-10-21：dcq 依新 state 算出的增刪回寫 dr 清冊 catalog/models.tsv（無變動不改檔；清冊乾淨才自動 commit）
-    r = subprocess.run([os.environ.get('DCQ_BIN', os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', '..', 'bin', 'dcq')), 'sync-catalog', '--source', 'go-sync 週掃'],
-                       capture_output=True, text=True, timeout=60)
-    out = (r.stdout + r.stderr).strip()
-    log('dcq sync-catalog rc', r.returncode, out)
-    if r.returncode != 0 or '無變動' not in out:
-        lines.append(f'dr 清冊：{out or "（無輸出）"}（rc={r.returncode}）')
     return 0, lines
 
 

@@ -13,7 +13,6 @@ process.env.DEGUARD_LOG = `${tmp}/log`;
 process.env.DEGUARD_OFF_FILE = `${tmp}/off`;
 process.env.DEGUARD_POLICY = `${tmp}/no-policy.conf`;   // 隔離真實 policy.conf（本機 order.default=devin 會讓 devin 模式攔掉這裡的寫檔測試）
 process.env.DEGUARD_DCQ_HOME = `${tmp}/dcq`;
-process.env.DECIDE_CASCADE_FILE = `${tmp}/cascade.json`;
 for (const d of ['pending', 'running', 'done', 'failed']) fs.mkdirSync(`${tmp}/dcq/${d}`, { recursive: true });
 
 const L = await import('../lib.mjs');
@@ -44,6 +43,36 @@ assert.equal(isReadOnly('grep foo a 2>/dev/null'), true);
 assert.equal(isReadOnly('git commit -m x'), false);
 assert.equal(isDispatchedCmd('DCQ_ORDER=default dcq plan /tmp/t.md'), true);
 assert.equal(isDispatchedCmd('cd ~/dev/dispatch-router && bash test/a.sh'), false);
+// o-run：只在指令位置、後面至少有 repo 與工單目錄兩個參數才算派工
+for (const c of [
+  '/a/bin/o-run /r /t devin',
+  'bash /a/bin/o-run /r /t',
+  'o-run /r /t od',
+  'cd /x && o-run /r /t',
+  'FOO=1 o-run /r /t',
+  'o-run /r /t > /tmp/log 2>&1',
+  'o-run "/r x" "/t y"',
+  '"/a/bin/o-run" /r /t',
+]) assert.equal(isDispatchedCmd(c), true, `o-run 應算派工：${c}`);
+for (const c of [
+  'grep -n o-run a.md b.md',
+  'cat /a/bin/o-run',
+  'echo o-run a b',
+  'echo "o-run /r /t"',
+  'o-run /r',
+  'cat <<EOF\no-run /r /t\nEOF',
+  'echo x\\;o-run /r /t',
+  '# o-run /r /t',
+  'echo hi # o-run /r /t',
+  'o-run /r > /tmp/log',
+  'o-run /r 2>&1',
+]) assert.equal(isDispatchedCmd(c), false, `o-run 不得算派工：${c}`);
+assert.equal(isDispatchedCmd('cat <<EOF\nx\nEOF\no-run /r /t'), true, 'heredoc 結束後的 o-run 仍是指令');
+// herdr-pw 派工（planner-lock 下唯一合法派工）：pw.sh send/verify 算派工；read 等監督指令不算；引號內不算
+assert.equal(isDispatchedCmd("bash /Users/you/.claude/skills/herdr-pw/scripts/pw.sh send w4:p2 /tmp/x --inline - <<'EOF'\n工單\nEOF"), true);
+assert.equal(isDispatchedCmd('bash ~/.claude/skills/herdr-pw/scripts/pw.sh verify /tmp/x --by w4:p3'), true);
+assert.equal(isDispatchedCmd('bash ~/.claude/skills/herdr-pw/scripts/pw.sh read w4:p2'), false);
+assert.equal(isDispatchedCmd('echo "pw send w4:p2"'), false);
 assert.equal(selfReason('pnpm install # deguard:self 要看 lockfile 衝突'), '要看 lockfile 衝突');
 
 // —— S6 ——
@@ -56,6 +85,57 @@ assert.ok(scoreTask('審查這三項：\n- 架構\n- 安全\n- 效能').score < 
 const run = (st, n, ev) => { const acts = []; for (let i = 0; i < n; i++) { const r = onPreTool(st, ev(i)); st = r.st; acts.push(r.action); } return { st, acts }; };
 const seg = (p = '修一下') => onPrompt(newState(), p);
 const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: '/x' });
+
+// g2-v3：全量測試／驗收要真的改派；只在 full-test 時排除 ~/.claude 這一項禁區
+{
+  const reroute = (command) => onPreTool(seg(), { tool: 'Bash', input: { command }, cwd: '/x' }).action;
+  for (const command of [
+    'bash task/verify.sh',
+    "bash /x/y/task/verify.sh; python3 - <<<'' > ~/.claude/plans/a/state.json",
+    'test/run_all.sh',
+    'bash regress.sh',
+    'for f in test/*_test.sh; do bash $f; done',
+    'wo-verify task',
+  ]) assert.equal(reroute(command)?.kind, 'reroute', `g2-v3 必擋：${command}`);
+  for (const command of ['bash test/dc_model_test.sh', 'grep -n _test.sh README.md', 'cat task/verify.sh']) {
+    assert.equal(reroute(command)?.kind ?? null, null, `g2-v3 不擋：${command}`);
+  }
+  const creds = reroute('cat ~/.creds/x && pytest');
+  assert.equal(creds?.kind, 'note', '憑證禁區仍無法派');
+  assert.match(creds?.text ?? '', /禁區/);
+  const claudeWrite = reroute('echo hi > ~/.claude/x');
+  assert.notEqual(claudeWrite?.kind, 'reroute', '非測試指令的 ~/.claude 禁區行為不變');
+  assert.equal(classify({ via: 'S5 x', tool: 'Bash', input: { command: 'echo hi > ~/.claude/x' }, st: seg() }).cls, 'none', '非 full-test 的 ~/.claude 仍禁區');
+}
+
+// review-1：直譯器旗標、引號與 ./ 仍是執行；只列印／查看不算，*_test.sh 只在 for 迴圈體用 bash/sh 執行才算
+{
+  for (const command of [
+    'bash -x task/verify.sh',
+    'bash "task/verify.sh"',
+    "sh './test/run_all.sh'",
+    'bash -e test/regress/regress.sh',
+    'for t in test/*_test.sh; do bash "$t"; done',
+  ]) assert.equal(hardKeyword(command), 'full-test', `review-1 必判 full-test：${command}`);
+  for (const command of [
+    "printf '%s\\n' test/*_test.sh",
+    'ls test/*_test.sh',
+    'cat task/verify.sh',
+    'grep -n FAIL task/verify.sh',
+    'bash test/dc_model_test.sh',
+    'for t in test/*_test.sh; do echo "$t"; done',
+  ]) assert.notEqual(hardKeyword(command), 'full-test', `review-1 不得判 full-test：${command}`);
+}
+
+// review-2：行首環境變數、${var} 與換行迴圈仍是執行；bash -n 只是語法檢查
+{
+  for (const command of [
+    'CI=1 bash task/verify.sh',
+    'for t in test/*_test.sh; do bash "${t}"; done',
+    'for t in test/*_test.sh\ndo bash "$t"; done',
+  ]) assert.equal(hardKeyword(command), 'full-test', `review-2 必判 full-test：${command}`);
+  assert.notEqual(hardKeyword('bash -n task/verify.sh'), 'full-test', 'review-2 不得判 full-test：bash -n task/verify.sh');
+}
 
 // S1：10 建議；呼叫數本身不再改派（issue #2，改派只認 S3／S5 這種內容訊號）
 {
@@ -72,6 +152,17 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
   st = onDispatched(st);
   const r = onPreTool(st, bashN(99));
   assert.notEqual(r.action?.kind, 'reroute');
+}
+// o-run 派工在 PreToolUse 直接解除本段改派要求；沒有完工 hook，不得掛 pending
+{
+  let r = onPreTool(seg(), { tool: 'Bash', input: { command: 'npm test' }, cwd: '/x' });
+  assert.equal(r.action?.kind, 'reroute');
+  r = onPreTool(r.st, { tool: 'Bash', input: { command: 'o-run /r /t devin' }, cwd: '/x' });
+  assert.equal(r.action?.kind, 'allow');
+  assert.equal(r.st.reroute?.cleared, 'dispatched');
+  assert.notEqual(r.st.reroute?.pending, true, 'o-run 不得設 pending');
+  r = onPreTool(r.st, { tool: 'Bash', input: { command: 'npm test' }, cwd: '/x' });
+  assert.notEqual(r.action?.kind, 'reroute', 'o-run 後同段不再擋');
 }
 // 唯讀照放
 {
@@ -103,7 +194,8 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
   assert.equal(classify({ via: 'S5 x', tool: 'Bash', input: { command: 'npm test' }, st: seg() }).cls, 'partial', '單一動作訊號不擴張成全權');
   assert.equal(classify({ via: 'S1', tool: 'Bash', input: { command: 'make' }, st: base }).cls, 'partial');
   assert.equal(classify({ via: 'S5 x', tool: 'Bash', input: { command: 'npm install # deguard:self 看衝突' }, st: base }).cls, 'none');
-  assert.equal(classify({ via: 'S5 x', tool: 'Bash', input: { command: 'npm test' }, st: { ...base, prompt: '改 ~/.claude/settings.json 後跑測試' } }).cls, 'none', '禁區優先');
+  assert.equal(classify({ via: 'S5 x', tool: 'Bash', input: { command: 'npm install' }, st: { ...base, prompt: '改 ~/.claude/settings.json 後跑測試' } }).cls, 'none', '非 full-test 禁區優先');
+  assert.equal(classify({ via: 'S5 x', tool: 'Bash', input: { command: 'npm test' }, st: { ...base, prompt: '改 ~/.claude/settings.json 後跑測試' } }).cls, 'full', 'full-test 排除 ~/.claude 這項禁區');
   assert.equal(classify({ via: 'S3', tool: 'Edit', input: { file_path: '/x/a' }, st: { ...seg(), read: ['/x/a'] } }).cls, 'none');
   assert.equal(classify({ via: 'S3', tool: 'Edit', input: { file_path: '/x/a' }, st: { ...base, read: ['/x/a'] } }).cls, 'full', '任務層命中就不算即時上下文');
 }
@@ -135,19 +227,59 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
   let r = onPostTool(seg(), { responseChars: 50_000 }); assert.equal(r.action, null);
   r = onPostTool(r.st, { responseChars: 50_000 }); assert.equal(r.action.kind, 'suggest');
 }
+// suggestedOnce：整個 session 最多提示一次；onPrompt 與派工都保留
+{
+  assert.equal(newState().suggestedOnce, false, 'newState 預設 false');
+  let st = seg();
+  let r = run(st, 12, bashN); st = r.st;
+  assert.equal(r.acts[9].kind, 'suggest', 'S1 第一次提示');
+  assert.equal(st.suggestedOnce, true, '提示後設 suggestedOnce');
+  r = run(onPrompt(st, '下一段'), 12, bashN);
+  assert.ok(r.acts.every((a) => a === null), '新訊息後 S1 不再提示');
+  st = onPreTool(r.st, { tool: 'Agent', input: { subagent_type: 'x' } }).st;
+  assert.equal(st.suggestedOnce, true, '派工不清 suggestedOnce');
+  r = run(st, 12, bashN);
+  assert.ok(r.acts.every((a) => a === null), '派工後 S1 不再提示');
+}
+// S4 整個 session 只提示一次（跨段）
+{
+  let st = seg(); let n = 0;
+  for (let i = 0; i < 4; i++) { const x = onPostTool(st, { responseChars: 50_000 }); st = x.st; if (x.action?.kind === 'suggest') n++; }
+  st = onPrompt(st, 'again');
+  for (let i = 0; i < 4; i++) { const x = onPostTool(st, { responseChars: 50_000 }); st = x.st; if (x.action?.kind === 'suggest') n++; }
+  assert.equal(n, 1, 'S4 整個 session 只提示一次');
+}
+// suggestText：最多 2 行、指向 o-run、不再提 o-worker／派 o
+{
+  const t = L.suggestText('測試');
+  assert.ok(t.split('\n').length <= 2, `提示文字超過 2 行（${t.split('\n').length}）`);
+  assert.match(t, /\/Users\/host\/dev\/orchestrator\/bin\/o-run <repo> <工單目錄> \[devin\|od\]/, '缺 o-run 指令');
+  assert.doesNotMatch(t, /o-worker|派 ?o[（(]/, '仍含 o-worker／派 o');
+}
+// rerouteText：改用 o-run 三步派工，保留被擋動作、工作目錄、授權範圍與 deguard:self 出口
+{
+  const base = { via: 'S5 full-test', cls: 'partial', why: '單一動作訊號只授權這一類動作', tool: 'Bash', input: { command: 'npm test' }, cwd: '/x', prompt: '改完全部', sid: 's' };
+  const t = L.rerouteText(base);
+  assert.match(t, /被擋的這一動：npm test/);
+  assert.match(t, /工作目錄：\/x/);
+  assert.match(t, /部分派/);
+  assert.match(t, /~\/\.local\/share\/o\/tickets\/<名稱>\/，在裡面寫 SPEC\.md/);
+  assert.match(t, /verify\.sh：放開工前會失敗、完工後會過的斷言；不可只有 echo／true／\|\| true/);
+  assert.ok(t.split('\n').includes('/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]'), 'o-run 指令要逐字獨立一行');
+  assert.match(t, /# deguard:self <理由>/);
+  assert.doesNotMatch(t, /o-worker|Agent\(/, '改派提示仍含舊 o-worker／Agent 指引');
+  assert.match(L.rerouteText({ ...base, cls: 'full' }), /全權派/);
+}
 // S2 量測
 {
   const tf = `${tmp}/t.jsonl`;
   fs.writeFileSync(tf, [{ type: 'assistant', message: { usage: { input_tokens: 5, cache_read_input_tokens: 120_000, cache_creation_input_tokens: 3 } } }].map((x) => JSON.stringify(x)).join('\n'));
   assert.equal(contextTokens(tf), 120_008);
 }
-// S6 Laya 平手
+
+// S6：只有 ≥3 分才建議派，2 分放行
 {
-  const offline = async () => { throw new Error('x'); };
-  const resp = (status, noul) => async () => ({ ok: status === 200, status, json: async () => ({ answers: { delegate: { noul } } }) });
-  assert.equal((await judgePrompt('每個檔都看一下', { url: 'http://127.0.0.1:1', fetchImpl: resp(200, 0.9) })).s6, true);
-  assert.equal((await judgePrompt('每個檔都看一下', { url: 'http://127.0.0.1:1', fetchImpl: resp(503) })).s6, false);
-  assert.equal((await judgePrompt('每個檔都看一下', { url: 'http://127.0.0.1:1', fetchImpl: offline })).s6, false);
+  assert.deepEqual(judgePrompt('每個檔都看一下'), { s6: false, via: 'S6 2' });
 }
 
 // S1 只量非唯讀動作（2026-11-04）：30 次唯讀 Bash 不累加、不觸發；混一個寫檔算一次
@@ -348,6 +480,16 @@ const ledger = () => G.readLedger(sid);
   a = handlePre({ session_id: sid3, tool_name: 'Bash', tool_input: { command: G.runnerCmd(sid3, 'zz') }, tool_use_id: 'x5', cwd: work });
   assert.equal(a.kind, 'allow');
 }
+// o-run 經完整 PreToolUse hook 也直接解除本段改派要求，不等不存在的完工事件
+{
+  const sidOrun = 'sess-orun-clear';
+  let a = handlePre({ session_id: sidOrun, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_use_id: 'or1', cwd: work });
+  assert.equal(a.kind, 'reroute');
+  a = handlePre({ session_id: sidOrun, tool_name: 'Bash', tool_input: { command: 'o-run /r /t devin' }, tool_use_id: 'or2', cwd: work });
+  assert.equal(a.kind, 'allow');
+  a = handlePre({ session_id: sidOrun, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_use_id: 'or3', cwd: work });
+  assert.notEqual(a?.kind, 'reroute');
+}
 // 帳本損壞：改名保留、Stop 明報一次
 {
   const sid4 = 'sess-bad';
@@ -372,8 +514,7 @@ const ledger = () => G.readLedger(sid);
 const dir = path.dirname(new URL(import.meta.url).pathname);
 const hook = (file, payload) => execFileSync('node', [path.join(dir, '..', file)], { input: typeof payload === 'string' ? payload : JSON.stringify(payload), env: process.env }).toString();
 {
-  fs.writeFileSync(`${tmp}/cascade.json`, JSON.stringify({ delegate: 'http://127.0.0.1:9' }));
-  assert.equal(hook('prompt.mjs', { session_id: 'e1', prompt: '每個檔都看一下' }), '', 'Laya 不通 → 放行');
+  assert.equal(hook('prompt.mjs', { session_id: 'e1', prompt: '每個檔都看一下' }), '', 'S6 2 分 → 放行');
   const out = JSON.parse(hook('delegate-guard.mjs', { session_id: 'e1', tool_name: 'Agent', tool_input: { subagent_type: 'o-worker', prompt: '去做' }, tool_use_id: 'e', cwd: work }));
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /驗收閘/);
   assert.equal(hook('delegate-guard.mjs', { session_id: 'e1', agent_id: 'sub', tool_name: 'Bash', tool_input: { command: 'npm test' } }), '', '子代理內不計');

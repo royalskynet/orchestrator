@@ -1,6 +1,6 @@
 // devin 模式（2026-12-03 使用者定）：policy.conf 的 order.default=devin 且 agent.cc 不是 off 時，
-// 主 session 只規劃與裁決；寫程式、改檔交 ds-dispatch.sh（devin-exec）。子代理寫非規劃路徑時只放行 Haiku；其他模型預設記 shadow，policy guard.subagent=enforce 才 deny。
-// 判斷只看「這條指令有沒有寫非規劃路徑」，不靠關鍵字放行整條（審查指出 `echo ds-dispatch.sh; echo x > src/a.js` 之類繞法）。
+// 主 session 只規劃與裁決；寫程式、改檔交 o-run。子代理寫非規劃路徑時只放行 Haiku；其他模型預設記 shadow，policy guard.subagent=enforce 才 deny。
+// 判斷只看「這條指令有沒有寫非規劃路徑」，不靠關鍵字放行整條（審查指出 `echo o-run; echo x > src/a.js` 之類繞法）。
 // 放行：規劃產物（task/SPEC.md 等、/tmp、~/.dcq、~/.config、~/.local、~/.claude）、o 禁區（交給既有流程）、
 //   `# deguard:self <理由>`、沒有寫檔動作的 Bash（唯讀、git、跑測試、派工指令）。
 // 防鎖死：同一 session 連擋 3 次後放行並記 overridden；派工指令（且沒有寫檔）出現就歸零。
@@ -66,6 +66,49 @@ function real(a) {
   }
 }
 const realDir = (d) => { try { return fs.realpathSync(d) + path.sep; } catch { return d; } };
+// 派工三件套（F2c 2026-12-20）：task/SPEC.md、task/scope.txt、task/verify.sh 不限 cwd/git 放行——
+// deny 訊息叫主 session 先寫這些，不放行就是自相矛盾。只放這三個檔名，其他 task/ 檔照舊規則。
+const DISPATCH_DOC_RE = /\/task\/(?:SPEC\.md|scope\.txt|verify\.sh)$/;
+
+// bot 自己的筆記：cwd 在哪個 bot 目錄，就只放行那個 bot 的 SOUL.md、MEMORY.md、memory/ 底下的 .md。
+const BOTS = path.join(HOME, '.orca/bots');
+function ownBotNote(a, cwd) {
+  const root = realDir(BOTS);
+  const here = cwd ? real(abs(cwd, '')) + path.sep : '';
+  if (!here.startsWith(root) || !a.startsWith(root)) return false;
+  const [name, ...rest] = a.slice(root.length).split(path.sep);
+  if (!name || here.slice(root.length).split(path.sep)[0] !== name) return false;
+  const f = rest.join('/');
+  return f === 'SOUL.md' || f === 'MEMORY.md' || /^memory\/.+\.md$/.test(f);
+}
+
+// 被派工的 Orca worker 就是「實作的人」，不再要求它轉派。三個條件都成立才算，且只放行它自己的 worktree：
+// 對話最前面的使用者訊息是 Orca 派工前言、cwd 在 ~/orca/workspaces、該處是 linked worktree（.git 是檔案）。
+const PREAMBLE = [/^You are a dispatched worker\.$|You are a dispatched worker\./m, /^Your task ID is: task_[0-9a-f]+$/m];
+const PREAMBLE_BYTES = 512 * 1024;
+export function workerRoot({ transcript_path, cwd } = {}) {
+  try {
+    const root = realDir(path.join(HOME, 'orca/workspaces'));
+    let dir = real(abs(String(cwd || '/'), ''));
+    if (!(dir + path.sep).startsWith(root)) return '';
+    while (!fs.existsSync(path.join(dir, '.git'))) { dir = path.dirname(dir); if (!(dir + path.sep).startsWith(root)) return ''; }
+    if (!fs.statSync(path.join(dir, '.git')).isFile()) return '';
+    const fd = fs.openSync(transcript_path, 'r');
+    const buf = Buffer.alloc(PREAMBLE_BYTES);
+    const len = fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    for (const line of buf.toString('utf8', 0, len).split('\n')) {
+      let r; try { r = JSON.parse(line); } catch { continue; }
+      if (r?.type === 'assistant') return '';          // 前言只會在第一個回覆之前
+      if (r?.type !== 'user') continue;
+      const c = r.message?.content;                    // 工具輸出（tool_result）不算使用者訊息
+      const text = typeof c === 'string' ? c : (Array.isArray(c) ? c : []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
+      if (PREAMBLE.every((re) => re.test(text))) return dir + path.sep;
+    }
+  } catch {}
+  return '';
+}
+let workerDir = '';   // 每次判定開頭重設；'' ＝不是 worker
 export function planPath(p, cwd = '') {
   const a = real(abs(p, cwd));
   const i = a.indexOf('/task/');
@@ -74,10 +117,11 @@ export function planPath(p, cwd = '') {
     const prefix = a.slice(0, i);
     task = (cwd !== '' && prefix === real(abs(cwd, ''))) || fs.existsSync(path.join(prefix, '.git'));
   }
-  return task || /^\/(?:private\/)?tmp\//.test(a) || HOME_PLAN.some((d) => a.startsWith(realDir(d)));
+  return task || DISPATCH_DOC_RE.test(a) || /^\/(?:private\/)?tmp\//.test(a) || HOME_PLAN.some((d) => a.startsWith(realDir(d)))
+    || ownBotNote(a, cwd) || (workerDir !== '' && a.startsWith(workerDir) && a !== `${workerDir}.git`);
 }
 const DISPATCH_ACTIONS = new Set(['add', 'contract', 'ask']);
-const isDispatch = (cmd) => String(cmd ?? '').split(/(?<=[;&|\n])/).some((seg) => {
+const isDispatch = (cmd) => splitSegments(cmd).some((seg) => {
   let s = seg.replace(/^\s*[;&|]?\s*/, '').replace(/^(?:\w+=\S*\s+)+/, '');
   let w = s.trim().split(/\s+/).filter(Boolean);
   if (!w.length) return false;
@@ -89,7 +133,7 @@ const isDispatch = (cmd) => String(cmd ?? '').split(/(?<=[;&|\n])/).some((seg) =
     if (!w.length) return false;
     base = path.basename(w[0]);
   }
-  return base === 'ds-dispatch.sh' || (base === 'dcq' && DISPATCH_ACTIONS.has(w[1]));
+  return base === 'o-run' || (base === 'dcq' && DISPATCH_ACTIONS.has(w[1]));
 });
 const HARD_WRITE = /\bsed\s+(?:-\w*i|--in-place)|\bperl\s+-\w*i|\btee\b|\bopen\([^)]*,\s*['"][wa]\+?b?['"]|\.write(?:_text|_bytes)?\(|writeFileSync/;
 const STD_WRITE = /\b(?:sys|process)\.std(?:out|err)\.write\(/g;   // 寫 stdout 不算寫檔
@@ -97,7 +141,33 @@ const HEREDOC = /<<-?\s*(['"]?)(\w+)\1([^\n]*)\n[\s\S]*?\n\t*\2[ \t]*(?=\n|$)/g;
 const REDIR = /(^|[^>\d<])(?:\d|&)?>{1,2}\s*('[^']*'|"[^"]*"|[^\s;&|]+)/g;
 const PATH_TOKEN = /(?:~|\.{0,2})\/[\w.\/@+-]+|\b[\w.-]+\/[\w.\/@+-]+|(?<![\w\/.-])[\w-]+\.[A-Za-z0-9]{1,6}\b/g;   // 含沒有斜線的檔名（a.js）
 
-const splitSegments = (cmd) => String(cmd ?? '').split(/(?<=[;&|\n])/);
+function splitShellSegments(cmd) {
+  const s = String(cmd ?? '');
+  const out = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (quote === "'") {
+      cur += ch;
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\' && '\\"$`\n'.includes(s[i + 1])) { cur += ch + s[++i]; continue; }
+      cur += ch;
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < s.length) { cur += ch + s[++i]; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+    cur += ch;
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '\n') { out.push(cur); cur = ''; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+const splitSegments = (cmd) => splitShellSegments(cmd);
 const segWords = (seg) => {
   const s = seg.replace(/^\s*[;&|]?\s*/, '').replace(/^(?:\w+=\S*\s+)+/, '').trim();
   return s ? s.split(/\s+/) : [];
@@ -148,36 +218,19 @@ const countDeny = (sid, key) => withLock(stFile(sid), (d) => {
 });
 
 const DEGUARD_BOUNDARY = '（僅限即時上下文或碰憑證的小修；若被 auto mode 拒絕，代表不該繞，停手回報，不要換法）';
-const DCQ_LOG = () => process.env.DEGUARD_DCQ_LOG || path.join(HOME, '.dcq/logs/runner.log');
-const TIMEOUT_HINT = '提示：近期 devin 派工連續逾時（rc=124）。請回報使用者並建議暫時 ds-policy.sh set order.<難度> od（派完改回）；不要用 deguard:self 或子代理繞過。';
-// 只讀 dcq 日誌尾端約 200 行：最近 2 筆以上工單結尾都是 FAIL rc=124 且含 devin/ 才給提示；讀不到就靜默略過。
-function devinTimeoutHint() {
-  try {
-    const fd = fs.openSync(DCQ_LOG(), 'r');
-    try {
-      const size = fs.fstatSync(fd).size;
-      const len = Math.min(size, 64 * 1024);
-      const buf = Buffer.alloc(len);
-      fs.readSync(fd, buf, 0, len, size - len);
-      const tail = buf.toString('utf8').split('\n').slice(-200);
-      const ends = tail.filter((l) => /\b(?:FAIL|PASS)\b/.test(l) && /\brc=\d+\b/.test(l));
-      const last2 = ends.slice(-2);
-      if (last2.length >= 2 && last2.every((l) => /\bFAIL\b/.test(l) && /\brc=124\b/.test(l) && /devin\//.test(l))) return TIMEOUT_HINT;
-    } finally { fs.closeSync(fd); }
-  } catch {}
-  return '';
-}
-
 const TEXT = (what, cwd) => {
-  const base = `devin 模式（policy.conf order.default=devin）：主 session 只規劃與裁決，${what}要交給 devin-exec。\n` +
-    '做法：先寫 task/SPEC.md、task/scope.txt、task/verify.sh，再 `bash <ds-claude>/scripts/ds-dispatch.sh <工作目錄> <easy|mid|hard>`（run_in_background）；一次性工單用 `--task <工單.md>`，唯讀問題用 `--ask "問題"`。\n' +
-    `Haiku 能 100% 勝任的單步小活：開 \`model: haiku\` 子代理做（子代理內不攔）。確實無法派（要即時上下文、碰憑證）：Bash 加 \`# deguard:self <理由>\`${DEGUARD_BOUNDARY}。同一 session 連擋 3 次後放行並記 overridden。` +
+  if (what.startsWith('改檔')) {
+    return '改動請派 o-run。\n' +
+      '先寫 ~/.local/share/o/tickets/<名稱>/ 的 SPEC.md 與 verify.sh，再用背景執行跑 /Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]。\n' +
+      'Write／Edit 沒有豁免標記，也不要改用 Bash 寫同一個檔；確實不能派就停手回報。';
+  }
+  const base = '改動請派 o-run。\n' +
+    '先寫 ~/.local/share/o/tickets/<名稱>/ 的 SPEC.md 與 verify.sh，再用背景執行跑 /Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]。\n' +
+    'Bash 加 # deguard:self <理由>（僅限即時上下文或碰憑證；被 auto mode 拒絕就停手回報）。' +
     (what.startsWith('用 Bash')
-      ? `\n相對路徑照 session cwd（${cwd || '/'}）解析，不追蹤指令內的 cd；寫入請改用絕對路徑。\n` +
-        '--task 工單格式見 ~/.claude/skills-archive/deep/SKILL.md「任務檔」段（驗收 fence 區塊＋fence 外「預期：」行＋「## 禁止」段）'
+      ? `\n相對路徑照 session cwd（${cwd || '/'}）解析，不追蹤指令內的 cd；寫入改用絕對路徑。`
       : '');
-  const hint = devinTimeoutHint();
-  return hint ? base + '\n' + hint : base;
+  return base;
 };
 
 // 回傳這條 Bash 寫到的、不屬於規劃路徑的東西；沒有就 null
@@ -188,9 +241,12 @@ function bashWritesOutsidePlan(cmd, cwd) {
     .replace(REDIR, (m, pre, t) => (planPath(t.replace(/^['"]|['"]$/g, ''), cwd) ? pre : m));
   // 一般重導向看去掉引號內容後的字串（git -m "<a@b>" 不誤判）；目標本身帶引號（> 'a b.js'）另外抓
   const shell = bare.replace(HEREDOC, '$3');   // 去掉 heredoc 內文後才找重導向
-  const redirected = new RegExp(REDIR.source).test(stripQuoted(shell)) || /(?:^|[^>\d<])(?:\d|&)?>{1,2}\s*(?:'[^']*'|"[^"]*")/.test(shell);
+  // awk 程式字串裡的 => 是文字（awk 沒有這個運算子）；其他引號內的 > 可能被 bash -c／eval／awk print 執行，照舊判
+  const masked = shell.replace(/(^|[;&|\n])(\s*awk\s+)('[^']*')/g, (m, sep, awk, prog) => (/\bsystem\s*\(|\|/.test(prog) ? m : sep + awk + prog.replace(/=>/g, '= ')));
+  const redirected = new RegExp(REDIR.source).test(stripQuoted(shell)) || /(?:^|[^>\d<])(?:\d|&)?>{1,2}\s*(?:'[^']*'|"[^"]*")/.test(masked);
   // 搜尋／檢視指令的參數是資料不是語法（rg 'writeFileSync' src 不是寫檔；審計 F5）：該段只從 HARD_WRITE／路徑掃描中拿掉，重導向仍照上面判
-  const scan = bare.split(/(?<=[;&|\n])/).filter((seg) => !SEARCH_SEG.test(seg)).join('');
+  // orca automations 的 prompt 也是資料；含 $( ) 或反引號就照舊判，因為那段會被執行
+  const scan = splitSegments(bare).filter((seg) => !SEARCH_SEG.test(seg) && !/^\s*orca\s+automations\s+(?:edit|create)\s(?![\s\S]*(?:\$\(|`))/.test(seg)).join('');
   if (!redirected && !HARD_WRITE.test(scan)) return mechanicalWriteOutsidePlan(scan, cwd);
   if (redirected) return '重導向到非規劃路徑';
   // sed -i／tee／python 寫檔：指令裡出現的每個路徑都在規劃區才放行（沒有任何路徑視為寫到未知處，擋）
@@ -199,7 +255,32 @@ function bashWritesOutsidePlan(cmd, cwd) {
   // 無副檔名的目的地（open('README','w')）抓不到 PATH_TOKEN：另抓寫檔 API 的第一個字串引數，無法辨認就不當成安全（審計 F1）
   const apiDst = [...scan.matchAll(/\b(?:open|writeFileSync|appendFileSync|write_text|write_bytes|Path)\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
   const refs = [...(scan.match(PATH_TOKEN) ?? []), ...apiDst];
-  return refs.length > 0 && refs.every((r) => planPath(r, cwd)) ? null : '寫檔';
+  if (refs.length > 0 && refs.every((r) => planPath(r, cwd))) return null;
+  // 內文提到 repo 路徑但只是讀：每個 open() 都是唯讀，或字面目的地在規劃區，而且沒有其他寫檔手段，才不算寫檔
+  if (OTHER_WRITE.test(scan)) return '寫檔';
+  const rest = scan.replace(OPEN_WRITE, (m, _q, dst) => (planPath(dst, cwd) ? ' ' : m)).replace(OPEN_READ, ' ');
+  return /\bopen\(/.test(rest) || HARD_WRITE.test(rest) ? '寫檔' : mechanicalWriteOutsidePlan(rest, cwd);
+}
+const OTHER_WRITE = /\bos\.(?:rename|replace|link|symlink|system|popen|exec\w*|spawn\w*|remove|unlink|open)|\bfrom\s+os\s+import\b|\bshutil\b|\bsubprocess\b|\.rename\(|\bPath\(|\bpathlib\b|\bchild_process\b|\b(?:exec|eval)\(|\.open\(|\bopen\s*(?!\()[=,)\]]/;
+const OPEN_WRITE = /\bopen\(\s*(['"])([^'"\n]+)\1\s*,\s*(['"])[wax]b?\3\s*(?:,\s*encoding\s*=\s*(['"])[\w-]+\4\s*)?\)(?:\.write\()?/g;
+const OPEN_READ = /\bopen\(\s*[^,()\n]*(?:,\s*(?:mode\s*=\s*)?(['"])rb?\1\s*)?(?:,\s*encoding\s*=\s*(['"])[\w-]+\2\s*)?\)/g;
+
+// worker 的 Bash 只在目的地看得出來時才放行：變數、~名稱、chdir 或 cd 到外面，會讓相對路徑實際落在 worktree 外。
+function destinationsAreLiteral(cmd, cwd) {
+  let t = cmd.replace(HEREDOC, '$3');
+  const runsText = /\b(?:ba|z|da|k)?sh\b|\beval\b|\bssh\b|\bxargs\b/.test(t);   // 引號或 heredoc 內的字會被執行
+  if (/(?:^|[;&|\n({])\s*(?:(?:builtin|command)\s+)?(?:source|\.)\s/.test(t)) return false;   // 載入的內容可以換目錄，看不到
+  // 只有 cat 寫檔的 heredoc 確定是文件內容；餵給其他指令的都要看裡面的 cd
+  const docOnly = t.split('\n').every((l) => !/<<-?\s*['"]?\w/.test(l) || /^\s*cat\s[^;&|]*$/.test(l));
+  const cds = runsText || !docOnly ? cmd : t;
+  // echo／printf 在 > 之前的變數只是資料，不影響目的地；$( ) 與反引號不算
+  if (!runsText) t = t.replace(/(?:^|[;&|\n])\s*(?:echo|printf)\s[^;&|\n<>]*/g, (m) => m.replace(/\$(?:\w+|\{\w+\})/g, ''));
+  if (!runsText) t = t.replace(/'[^']*'/g, (q) => (/^'[^$`]*'$/.test(q) ? q : "''"));
+  if (/[$`]|(?:^|[\s>=:'"])~[^\/\s]/.test(t) || /\bchdir\(/.test(cmd)) return false;
+  return [...cds.matchAll(/(?:^|[\s;&|("'])(?:cd|pushd|popd)(?=$|[\s;&|)])[ \t]*([^\s;&|)]*)/g)].every((m) => {
+    const to = unquote(m[1]);
+    return to !== '' && !to.startsWith('-') && planPath(path.join(abs(to, cwd), 'x'), cwd);
+  });
 }
 
 // Edit／Write 看目標路徑；Bash 看自我標註、寫非規劃路徑與禁區。主 session 與子代理共用這套判定。
@@ -227,10 +308,13 @@ function writeVerdict({ sid, tool, input = {}, cwd = '', logUnknown = false }) {
   return verdict;
 }
 
-export function devinDecision({ sid, tool, input = {}, cwd = '' }) {
+export function devinDecision({ sid, tool, input = {}, cwd = '', transcript_path = '' }) {
   if (!devinModeActive()) return null;
+  workerDir = '';
   const verdict = writeVerdict({ sid, tool, input, cwd, logUnknown: true });
   if (!verdict) return null;
+  workerDir = workerRoot({ transcript_path, cwd });   // 只在要擋時才讀對話檔
+  if (workerDir && (tool !== 'Bash' || destinationsAreLiteral(String(input.command ?? ''), cwd)) && !writeVerdict({ sid, tool, input, cwd })) return null;
   let outcome;
   try {
     outcome = countDeny(sid, 'main');
@@ -243,11 +327,12 @@ export function devinDecision({ sid, tool, input = {}, cwd = '' }) {
 }
 
 const SUB_TEXT = (agentType, model) => 'devin 模式下只有 Haiku 子代理可寫非規劃路徑。\n' +
-  `這個子代理（${agentType || '-'}／${model || 'unknown'}）請把要改的內容整理成規格回報主 session，由主 session 派 \`ds-dispatch.sh\`。\n` +
+  `這個子代理（${agentType || '-'}／${model || 'unknown'}）請把要改的內容整理成規格回報主 session，由主 session 派 \`o-run\`。\n` +
   '`task/`、`/tmp` 等規劃路徑不受限；確實無法派可在 Bash 加 `# deguard:self <理由>`' + DEGUARD_BOUNDARY + '。';
 
 export function devinSubagentDecision(payload = {}) {
   if (!devinModeActive()) return null;
+  workerDir = '';   // 子代理規則不變
   const sid = payload.session_id;
   const tool = payload.tool_name;
   const verdict = writeVerdict({ sid, tool, input: payload.tool_input ?? {}, cwd: payload.cwd ?? '', logUnknown: false });

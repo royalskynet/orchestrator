@@ -313,6 +313,9 @@ def x_updates(seen_path, handle="opencode", n=15, posts_out=None):
         p = subprocess.run(["twitter", "-c", "user-posts", handle, "-n", str(n), "--json"],
                            capture_output=True, text=True, timeout=60)
         posts = json.loads(p.stdout)
+    except FileNotFoundError as e:
+        print(f"⚠️ 讀不到 @{handle} 推文（找不到 twitter 指令，略過）：{e}", file=sys.stderr)
+        return []
     except Exception as e:
         print(f"⚠️ 讀不到 @{handle} 推文：{e}", file=sys.stderr)
         return None

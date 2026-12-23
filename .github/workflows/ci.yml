@@ -13,4 +13,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
+      - name: shell syntax
+        run: for f in skills/o/scripts/*.sh bin/o bin/o-run; do bash -n "$f"; done
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: shellcheck -S error skills/o/scripts/*.sh bin/o bin/o-run
+      - run: bash --version | head -1
       - run: bash scripts/ci-local.sh

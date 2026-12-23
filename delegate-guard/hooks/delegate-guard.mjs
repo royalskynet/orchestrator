@@ -7,7 +7,7 @@
 // 測試：node ~/dev/delegate-guard/hooks/test/delegate-guard.test.mjs
 import fs from 'node:fs';
 import { isOff, isMain, onPreTool, onWorkerBack, contextTokens, log } from './lib.mjs';
-import { devinDecision, devinSubagentDecision } from './devin-mode.mjs';
+import { devinDecision, devinSubagentDecision, workerRoot } from './devin-mode.mjs';
 import { gateDispatch, updateLedger, updateSess, invalidate, readLedger, anyRunning } from './ledger.mjs';
 
 export function preToolOutput(action) {
@@ -23,7 +23,7 @@ export function preToolOutput(action) {
 export function handlePre(payload) {
   const sid = payload.session_id;
   const ev = { tool: payload.tool_name, input: payload.tool_input ?? {}, cwd: payload.cwd ?? '', toolUseId: payload.tool_use_id ?? '' };
-  const dm = devinDecision({ sid, tool: ev.tool, input: ev.input, cwd: ev.cwd });
+  const dm = devinDecision({ sid, tool: ev.tool, input: ev.input, cwd: ev.cwd, transcript_path: payload.transcript_path });
   if (dm) return dm;
   const gate = gateDispatch(ev);
   if (gate?.deny) return { kind: 'gate', via: 'accept-gate', text: gate.deny };
@@ -36,6 +36,8 @@ export function handlePre(payload) {
     // dcq 沒有 worker-return 事件：pending 期間每個 PreToolUse 看帳本，沒有還在跑的派工就恢復計數
     if (st.reroute?.pending && !anyRunning(readLedger(sid))) st = onWorkerBack(st);
     const r = onPreTool(st, { ...ev, ctx, sid });
+    // 被派工的 worker 就是執行人，不再叫它轉派（S1–S5）；驗收閘與寫檔範圍上面已判過
+    if (r.action?.kind === 'reroute' && workerRoot(payload)) return { st, result: null };
     return { st: r.st, result: r.action };
   });
 }

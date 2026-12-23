@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # oc-probe daily（2026-10-24 起）：不排程實打探測，不論 stamp 多舊都不呼叫 oc-free-check。
-# 每天跑 dcq rescan（零 token 清單掃）、go-sync（它自己有週閘）與選配 hook；hook 不存在就略過。
+# 每天跑 go-sync（它自己有 1 天閘）與選配 hook；hook 不存在就略過。
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
@@ -20,8 +20,8 @@ run() { : > "$T/calls"; HOME="$T/home" CALLS="$T/calls" DCQ_BIN="$T/stub/dcq" PA
 STAMP="$T/home/.dcq/logs/oc-probe.last"
 for age in 2 8 30; do
   echo $(( $(date +%s) - age * 86400 )) > "$STAMP"
-  [ "$(run)" = "DCQ_rescan GOSYNC HOOK " ] || { echo "FAIL: ${age} 天前探測過，也不該實打：$(run)"; exit 1; }
+  [ "$(run)" = "GOSYNC HOOK " ] || { echo "FAIL: ${age} 天前探測過，也不該實打：$(run)"; exit 1; }
 done
 rm "$T/home/.config/oc-probe/hook"
-[ "$(run)" = "DCQ_rescan GOSYNC " ] || { echo "FAIL: 沒裝 hook 應略過：$(run)"; exit 1; }
+[ "$(run)" = "GOSYNC " ] || { echo "FAIL: 沒裝 hook 應略過：$(run)"; exit 1; }
 echo "PASS oc_probe_schedule_test"

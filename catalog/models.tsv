@@ -4,7 +4,7 @@
 # billing：free＝免費、sub＝付費訂閱（月費內含額度）、api＝付費 API（按量扣錢）
 # route：怎麼叫得到。opencode-run＝只能經 opencode CLI（opencode run／dc／dcq），API 直打不回應不代表壞（fixindex 11041）；
 #        omniroute＝經 OmniRoute HTTP（2026-10-26 起本機全部退役，只留歷史列；dcq 不再派任何 omniroute/*）；
-#        codex／claude-code／gemini-cli＝各自 CLI；local＝本機推理
+#        claude-code／gemini-cli＝各自 CLI；local＝本機推理
 # status：ok＝7 天內有實際成功紀錄；gated＝目前被 Zen 共用閘封鎖（IP 判濫用，閘外會回來；現況看 ~/.dcq/.zen-gate）；flaky＝成功率低；unverified＝本機沒有成功紀錄
 #        status 是人看的註記，dcq 排序只看 gaps.tsv 實績，不讀這欄（2026-10-22 重設：Zen 10-21 起已在閘外實跑）
 # evidence：probe＝~/.dcq/logs/probe.tsv（opencode run 每日探測）；calllog＝OmniRoute call_logs 7 天 成功/總數（歷史）；auth＝CLI 登入狀態
@@ -107,7 +107,6 @@ free	opencode-run	agnes/agnes-2.5-flash	ok	curl 200（11-23）	Agnes 免費 API 
 free	gemini-cli	gemini（AI Studio key）	unverified	settings 有 API key	免費層額度官方不再公布，看 AI Studio；本機沒有成功紀錄		any
 sub	claude-code	claude-fable-5-1／claude-opus-5-5／claude-sonnet-5-5／claude-haiku-5-5	ok	auth claude.ai pro	本 session 即是；子 agent 用 Agent 工具 model 參數		any
 sub	claude-code	claude-haiku-5-5	ok	claude -p 10-25 寫檔＋bash OK 4s（apiKeySource=none）	dcq Claude 層：bin/claude-exec，只在 DCQ_ORDER=sub（派os）最後兜底	claude/claude-haiku-5-5	any
-sub	codex	gpt-6.1-sol（預設）／gpt-6-sol／gpt-6-luna／gpt-6-astra	ok	auth ChatGPT	codex exec；codex 只接專屬執行位	codex/default	any
 sub	devin-cli	devin/swe-2-high	disabled	devin.ai/pricing：Pro／Max 含 Free use of SWE-2（2026-12-03）	舊 SWE-2：只能全名點名（DCQ_MODELS=devin/swe-2-high），不進任何池；bin/devin-exec 不檢查價位	devin/swe-2-high	any
 sub	devin-cli	devin/swe-2-1-high	disabled	devin models 顯示 Free（2026-12-04 查）；2026-12-06 起不再設日期限制	SWE-2.1 預設（2026-12-06 使用者定）：DCQ_MODELS=devin／devin21 展開到此；不進任何池	devin/swe-2-1-high	any
 sub	opencode-run	opencode-go/glm-5.3-flash	ok	calllog 3/3	Go 訂閱；實測 12s	opencode-go/glm-5.3-flash	any
@@ -140,6 +139,8 @@ sub	opencode-run	opencode-go/deepseek-v4.1-flash-fast	unverified	go-sync 週掃 
 sub	opencode-run	opencode-go/gemini-decision-2	unverified	go-sync 週掃 12-17	Go 訂閱；自動新增，尚無實測	opencode-go/gemini-decision-2	any
 sub	opencode-run	opencode-go/muse-ember-1.1	unverified	go-sync 週掃 12-17	Go 訂閱；自動新增，尚無實測	opencode-go/muse-ember-1.1	any
 sub	opencode-run	opencode-go/jev-1.16	unverified	go-sync 週掃 12-19	Go 訂閱；自動新增，尚無實測	opencode-go/jev-1.16	any
+sub	opencode-run	opencode-go/glm-5.3-fast	unverified	go-sync 週掃 12-21	Go 訂閱；自動新增，尚無實測	opencode-go/glm-5.3-fast	any
+sub	opencode-run	opencode-go/kimi-k3.1-pro-fast	unverified	go-sync 週掃 12-21	Go 訂閱；自動新增，尚無實測	opencode-go/kimi-k3.1-pro-fast	any
 sub	omniroute	opencode-go/step-5-preview	ok	calllog 1/1	Go 訂閱		any
 api	opencode-run	opencode/<Zen 付費 80+ 個>	unverified	opencode models	扣 Zen 餘額：Claude／GPT-5～6.1／Gemini 3.x／Grok／Kimi／Qwen3.8-max 等		any
 api	omniroute	openai/*（OpenAI 連線）	unverified	calllog 只有 connection-test	Hermes 語音用 whisper-1／gpt-4o-mini-tts；按量計費		any
