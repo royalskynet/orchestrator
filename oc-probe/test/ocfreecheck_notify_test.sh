@@ -11,6 +11,7 @@ cat > "$T/bin/hpush" <<'EOF'
 printf '%s\n' "$*" >> "$HPUSH_LOG"
 EOF
 chmod +x "$T/bin/hpush"
+cp "$T/bin/hpush" "$T/bin/alert-push"; chmod +x "$T/bin/alert-push"
 export PATH="$T/bin:$PATH" DC_PUSH=1  # 暫存路徑預設不推，驗推播要強制
 
 fail=0

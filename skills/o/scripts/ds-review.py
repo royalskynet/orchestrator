@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 import re
+import shlex
+import signal
 import subprocess
 import sys
 
@@ -149,6 +151,34 @@ def line_count(path):
             return len(handle.read().splitlines())
     except OSError:
         return 0
+
+
+def reproduced_check(raw, repo):
+    """退件附的檢查要現在就會失敗，才算機器重現過；回傳指令或 None。"""
+    check = raw.get("check") or raw["proof"].get("check")
+    if not isinstance(check, str) or not check.strip() or has_lone_surrogate(check):
+        return None
+    check = check.strip()
+    if "\x00" in check:
+        return None
+    proc = subprocess.Popen(
+        ["bash", "-c", check],
+        cwd=repo,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        err = proc.communicate(timeout=60)[1].decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        return None
+    # 檢查自己寫壞（語法錯、找不到指令）不算重現
+    if proc.returncode in (0, 126, 127) or re.search(r"^bash: .*(syntax error|unexpected EOF)", err, re.M):
+        return None
+    return check
 
 
 def validate_blocker(raw, repo):
@@ -310,6 +340,7 @@ def judge(args):
         elif isinstance(raw, dict) and raw.get("reach") == "rare":
             minor.append(valid)
         else:
+            valid["check"] = reproduced_check(raw, args.repo) if args.run_checks else None
             valid_new.append(valid)
 
     next_id = 1
@@ -356,10 +387,13 @@ def judge(args):
             % (
                 item["path"],
                 item["line"],
-                one_line(item["harm"]),
-                one_line(item["proof"]["detail"]),
+                one_line(item["harm"], 600),
+                one_line(item["proof"]["detail"], 600),
             )
         )
+        if item["check"]:
+            # 輸出一項一行；換行改用 bash 的 ANSI-C 引號
+            print("CHECK %s" % shlex.quote(item["check"]).replace("\n", "'$'\\n''"))
     print("REASON: %s" % one_line(reason, 200))
     print("VERDICT: %s" % verdict)
     return code
@@ -375,6 +409,7 @@ def main(argv=None):
             item.add_argument("--spec", action="append", required=True)
         else:
             item.add_argument("--reply", required=True)
+            item.add_argument("--run-checks", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "prompt":
         return build_prompt(args)

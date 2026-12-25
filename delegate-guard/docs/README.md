@@ -8,7 +8,8 @@
 ## 兩級動作
 
 - **建議派**（不擋，回 `additionalContext`）：S6 任務打分命中、S1 達 10 次、S4 本段第 2 次大輸出。每段只提示一次（`st.suggested` 共用：改派或「無法派」提示過也算）。
-- **直接改派**（deny，reason 附工單格式）：S3、S5（S1 只按呼叫次數不再觸發改派——issue deepclaude-flash#2）。非唯讀動作一直擋，直到 PostToolUse 確認 o 真的派出、或明示自做；每段最多擋 3 次，第 4 次放行並記 `overridden`，避免鎖死 session。
+- 2026-12-25 起以下各閘全部只提醒、不擋；判定、計數與 log 照舊，同一則 30 分鐘內不重複顯示。
+- **直接改派**（提醒，附工單格式）：S3、S5（S1 只按呼叫次數不再觸發改派——issue deepclaude-flash#2）。非唯讀動作一直算命中，直到 PostToolUse 確認 o 真的派出、或明示自做；每段最多記 3 次，第 4 次記 `overridden`。
 
 ## 改派三類
 
@@ -16,11 +17,11 @@
 |---|---|---|
 | 無法派 | o 禁區（`~/.claude`、`.git/config`、launchd、憑證、LCT／CoinW）、`# deguard:self`、即時上下文 | 不擋，說一次原因 |
 | 全權派 | S6 任務層命中，且訊號是 S3／S5 | 本段剩下的工作整包派，目標＝使用者原話（全文存 `goal-<sid>.md`） |
-| 部分派 | 其餘 | 只派被擋的這一動＋同類批次，判斷留在主 session |
+| 部分派 | 其餘 | 只派同類批次，判斷留在主 session |
 
 ## 派工驗收閘與重驗
 
-1. **派前**（PreToolUse）：`Agent(o-worker)` 的 prompt、`dcq add` 的工單，用 `wo-verify --dump` 抽 `## 驗收` 區塊，再 `--dry` 檢查語法。沒有區塊、語法錯、只有 echo／true／恆真比較、`|| true`、沒開 pipefail 卻用 `cmd | tail／head／tee`（rc 會是最後一段的）→ deny。`dcq add` 的工單要寫字面絕對路徑。過關就拍快照（sha256）進帳本，狀態 `proposed`。
+1. **派前**（PreToolUse）：`Agent(o-worker)` 的 prompt、`dcq add` 的工單，用 `wo-verify --dump` 抽 `## 驗收` 區塊，再 `--dry` 檢查語法。沒有區塊、語法錯、只有 echo／true／恆真比較、`|| true`、沒開 pipefail 卻用 `cmd | tail／head／tee`（rc 會是最後一段的）→ 提醒。`dcq add` 的工單要寫字面絕對路徑。過關就拍快照（sha256）進帳本，狀態 `proposed`。
 2. **派出**（PostToolUse）：Agent 回 `agentId`；dcq 從 `~/.dcq/*/<job>.job` 的 `TASK=` 對工單。標 `launched`，解除改派要求，輸出重驗指令。派工失敗（PostToolUseFailure、dcq 沒給 job id）標 `launch-failed`，不算派出。
 3. **完工**：SubagentStop 用 `agent_id` 配（先到的 stop 記 orphan，之後補配）；dcq 看 job 檔進 `done/` 或 `failed/`。
 4. **重驗**：`node scripts/verify.mjs <sid> <id>` 跑 `wo-verify --pinned <快照>`。未完工 rc 75、快照 hash 被改 rc 3、工單驗收被改也是 rc 3（wo-verify 判定）。rc 記進帳本。
@@ -78,6 +79,8 @@ env -u CLAUDE_CONFIG_DIR claude plugin install delegate-guard@delegate-guard --s
 
 ## 已知限制
 
+- Stop 的提醒寫進 `~/.cache/claude-deferred/<session>/`，要有 `~/.claude/hooks/deferred-notes.sh` 掛在 UserPromptSubmit 才會送到模型；本外掛不附這支。
+- 缺驗收區塊的派工照樣派出並入帳（`noAccept`），無法自動重驗，監督會判未結清。
 - 即時上下文放行會讓多數 Edit 不觸發 S3（Edit 前必 Read）；S3 實際主要抓 Write 新檔與 S6 命中的任務。
 - 計費輸入佔比目前未達 50%，要重新校準訊號（候選：S2 加權、長 context 少呼叫的段）。
 - 假驗收檢查是啟發式，擋不住刻意的恆真變形；主 session 重驗時要看一眼驗收內容。

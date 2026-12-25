@@ -8,7 +8,7 @@ ZG="$R/bin/zen-gate"
 t_init
 export DC_ZEN_GATE_S=100
 # 假 hpush：只記呼叫次數，真的不送 TG
-printf '#!/bin/sh\necho "hpush $*" >> "%s/push"\n' "$T" > "$T/bin/hpush"; printf '#!/bin/sh\necho "openbot-handoff $*" >> "%s/unexpected-push"\n' "$T" > "$T/bin/openbot-handoff"; chmod +x "$T/bin/hpush" "$T/bin/openbot-handoff"
+printf '#!/bin/sh\necho "hpush $*" >> "%s/push"\n' "$T" > "$T/bin/hpush"; cp "$T/bin/hpush" "$T/bin/alert-push"; printf '#!/bin/sh\necho "openbot-handoff $*" >> "%s/unexpected-push"\n' "$T" > "$T/bin/openbot-handoff"; chmod +x "$T/bin/hpush" "$T/bin/alert-push" "$T/bin/openbot-handoff"
 # 兩份閘取最大的到期時間
 gate_until() { "$ZG" until; }
 # 讓兩份閘都過期：trip 只在「呼叫當下閘是開的」才算新的一輪（兩份最大值 ≤ now）

@@ -82,8 +82,8 @@ case "${1:-}" in
               remediation:("Zen 免費層 403：OpenCode 判本機出口 IP 濫用（由 dc／oc-free-check 偵測）。所有消費端停打至 " + $iso + "；解封要等上游。")}' \
         > "$tmp" 2>/dev/null && chmod 600 "$tmp" && mv "$tmp" "$JS" || rm -f "$tmp"
     fi
-    if [ "$was_closed" = 0 ] && push_ok && command -v hpush >/dev/null; then
-      hpush "[系統/zen] 免費層判本機 IP 濫用（${why}），本機 Zen 免費消費端停打至 $(date -r "$new" '+%m-%d %H:%M')；dcq 走兜底層" >/dev/null 2>&1 || true
+    if [ "$was_closed" = 0 ] && push_ok && command -v alert-push >/dev/null; then
+      alert-push "[系統/zen] 免費層判本機 IP 濫用（${why}），本機 Zen 免費消費端停打至 $(date -r "$new" '+%m-%d %H:%M')；dcq 走兜底層" >/dev/null 2>&1 || true
     fi
     echo "$new" ;;
   ok)

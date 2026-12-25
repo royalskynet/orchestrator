@@ -1,150 +1,150 @@
 #!/usr/bin/env bash
 set -u
-self="${BASH_SOURCE[0]}"
-while [ -L "$self" ]; do
-  d="$(cd -P "$(dirname "$self")" && pwd)"
-  t="$(readlink "$self")"
-  case "$t" in /*) self="$t" ;; *) self="$d/$t" ;; esac
-done
-root="$(cd -P "$(dirname "$self")/.." && pwd)"
+root="$(cd -P "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+. "$root/bin/platform.sh"
+reason="用法或環境錯"; log=/dev/null; ticket=""; w=""; work=""; worker_pid=""; resume=""
+die() { reason="$2"; exit "$1"; }
+summary() {
+  local rc=$? ledger="${HOME:-}/.local/share/o/runs.tsv"
+  stop_worker "$worker_pid"
+  [ "$rc" = 0 ] || [ -z "$w" ] || git -C "$w" rebase --abort >/dev/null 2>&1
+  [ -z "$ticket" ] || { mkdir -p "${ledger%/*}" && printf '%s\t' "$(date +%FT%T%z)" "${ticket##*/}" "$rc" "$exec_name" "$SECONDS" "$repo" >> "$ledger" && echo "$reason" >> "$ledger"; } 2>/dev/null
+  [ -z "$work" ] || rm -rf "$work" "$hint"
+  echo "o-run：結束 rc=$rc $reason" | tee -a "$log"
+}
+trap summary EXIT
+trap 'die 143 被中斷，用同一條指令重跑即可續做' HUP INT TERM
 [ $# -ge 2 ] && [ $# -le 3 ] || exit 2
 exec_name="${3:-devin}"
-case "$exec_name" in devin|od) ;; *) exit 2 ;; esac
+case "$exec_name" in devin) ;; *) exit 2 ;; esac
 stall="${O_STALL_S:-600}"
 case "$stall" in ''|*[!0-9]*) stall=600 ;; esac
 [ "$stall" -ge 1 ] 2>/dev/null && [ "$stall" -le 600 ] 2>/dev/null || stall=600
-descendants() { local c; for c in $(pgrep -P "$1" 2>/dev/null); do echo "$c"; descendants "$c"; done; }
-devin_progress() {
-  local n=0 f p
-  for p in $(descendants "$1"); do for f in "${HOME:-}"/.local/share/devin/cli/logs/devin_*_"$p".log; do
-    [ ! -e "$f" ] || n=$((n + $(grep -Ec 'Saved [0-9]+ message nodes|Permission decision for tool|GetChatMessage|toolbox::tools' "$f" 2>/dev/null)))
-  done; done
-  echo "$n"
-}
 [ -d "$1" ] && [ -d "$2" ] || exit 2
-repo="$(cd -P "$1" && pwd)" || exit 2
+repo="$(cd -P "$1" && pwd)" && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || exit 2
 ticket="$(cd -P "$2" && pwd)" || exit 2
-git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || exit 2
-[ -f "$ticket/SPEC.md" ] && [ -f "$ticket/verify.sh" ] || exit 2
-[ -f "$root/executor-rules.md" ] || exit 2
+[ -f "$ticket/SPEC.md" ] && [ -f "$ticket/verify.sh" ] && [ -f "$root/executor-rules.md" ] || exit 2
+bash -n "$ticket/verify.sh" || die 2 "verify.sh 語法錯"
+bad="$(ticket_lint "$ticket/verify.sh")"; [ -z "$bad" ] || die 2 "verify.sh 範圍檢查要比 merge-base，不可直接比 main：$bad"
+select_sandbox
 branch="o-$(basename "$ticket")"
-default_branch="$(wt -C "$repo" config state default-branch 2>/dev/null)" || exit 2
-[ -n "$default_branch" ] || exit 2
-log="$ticket/o-run.log"
-: >> "$log"
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-cp "$ticket/verify.sh" "$work/verify.sh"
-copy="$work/verify.sh"
-rules="$root/executor-rules.md"
-spec="$ticket/SPEC.md"
+default_branch="$(wt -C "$repo" config state default-branch 2>/dev/null)" && [ -n "$default_branch" ] || exit 2
+log="$ticket/o-run.log"; : >> "$log"
+python3 "$root/skills/o/scripts/o-tend.py" $$ "$log" "$repo" || echo "警告：監控沒啟動，這張要自己盯" >&2
+work="$(mktemp -d)"; hint="$(mktemp -d)"
+copy="$work/verify.sh"; vout="$work/verify.out"; spec="$ticket/SPEC.md"
+cp "$ticket/verify.sh" "$copy"; [ ! -f "$ticket/review-checks.sh" ] || load_checks || exit 2
 reviewer="${O_REVIEWER:-$root/skills/o/scripts/reviewer.sh}"
-fallback_model="${O_DEVIN_FALLBACK:-deepseek-v4-flash-high}"
-devin_model="swe-2-1-high"; fallback_active=0
-quota_re='^(Agent error|Error|error): .*(Reached free model rate|[Rr]ate limit|[Qq]uota (exceeded|reached)|[Uu]sage limit)'
-wt_path() {
-  git -C "$repo" worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{p=substr($0,10)} $0=="branch "b{print p; exit}'
-}
-w="$(wt_path)"
-fresh=0
+fallback_models="${O_DEVIN_FALLBACK:-deepseek-v4-flash-high gpt-6-luna-high}"
+[ "$fallback_models" != off ] || fallback_models=""; devin_model="swe-2-1-high"
+quota_re='^(Agent error|Error|error): .*(Reached free model rate|[Rr]ate limit|[Qq]uota (has been )?(exceeded|reached|exhausted)|[Uu]sage limit)'
+w="$(wt_path)"; fresh=0
 if [ -z "$w" ]; then
   wt -C "$repo" switch -y --no-cd -c "$branch" >> "$log" 2>&1 || exit 2
-  w="$(wt_path)"
-  [ -n "$w" ] || exit 2
+  w="$(wt_path)"; [ -n "$w" ] || exit 2
   fresh=1
 fi
-vout="$work/verify.out"
+# 前景指令跑完前 bash 不處理中斷，所以久的都放背景等，summary 才停得掉它
+held() { worker_pid=$!; wait "$worker_pid"; local rc=$?; worker_pid=""; return $rc; }
 run_verify() {
-  ( cd "$w" && timeout -k 10 600 bash "$copy" ) < /dev/null > "$vout" 2>&1
-  local rc=$?
-  cat "$vout" >> "$log"
-  return $rc
+  ( cd "$w" && exec timeout -k 10 600 bash "$copy" ) < /dev/null > "$vout" 2>&1 & held
+  local rc=$?; [ "$rc" != 124 ] || echo "驗收跑超過 600 秒被中止：上面最後一行之後的步驟太慢或卡住" >> "$vout"
+  cat "$vout" >> "$log"; return $rc
 }
-if [ "$fresh" = 1 ] && run_verify; then
-  wt -C "$repo" remove -y --foreground -D --force "$branch" >> "$log" 2>&1
-  exit 4
+if [ "$fresh" = 1 ]; then
+  if run_verify; then why="4 動工前驗收就過"; else why="$(verify_broken)"; why="${why:+2 verify.sh 自己寫壞：$why}"; fi
+  [ -z "$why" ] || { wt -C "$repo" remove -y --foreground -D --force "$branch" >> "$log" 2>&1; die "${why%% *}" "${why#* }"; }
 fi
-base="$(cat "$rules")
+base="$(cat "$root/executor-rules.md")
 
 $(cat "$spec")
 
-不要 commit、不要 push，驗收由外部執行"
-if [ "$exec_name" = devin ]; then
-  h="${HOME:-}"
-  [ -n "$h" ] && [ -d "$h" ] && h="$(cd -P "$h" && pwd)"
-  profile="(version 1)(allow default)(deny file-read* file-write* (subpath \"$h/.claude/projects\"))(deny file-read* file-write* (subpath \"$h/.creds\"))(deny file-read* file-write* (subpath \"$h/.ssh\"))"
-fi
+不要 commit、不要 push，正式驗收由外部執行。
+$(verify_hint)"
 run_exec() {
-  local pid basepc seen last change tick pc msg rc prompt
-  prompt="$1"
+  local basepc seen last change tick pc rc prompt="$1" old full
+  [ "$2" = 1 ] || [ -f "$work/review.out" ] || resume=1
   while :; do
     basepc=$(( $(wc -c < "$log") + 1 ))
-    if [ "$exec_name" = devin ]; then
-      ( cd "$w" && exec timeout -k 10 1200 sandbox-exec -p "$profile" devin --permission-mode dangerous --respect-workspace-trust false --model "$devin_model" -p "$prompt" ) < /dev/null >> "$log" 2>&1 &
-    else
-      m="opencode/deepseek-v4.1-flash-free"
-      [ "$2" = 2 ] && m="opencode-go/deepseek-v4.1-flash"
-      ( cd "$w" && OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_CONFIG_CONTENT='{"permission":{"skill":"deny"},"plugin":["@hamzaabili/opencode-sandbox@0.3.0"]}' exec timeout -k 10 1200 opencode run --auto -m "$m" "$prompt" ) < /dev/null >> "$log" 2>&1 &
-    fi
-    pid=$!
-    seen=0; last=0; change=$SECONDS; tick=0
-    while kill -0 "$pid" 2>/dev/null; do
+    full="$prompt"; [ "$2" = 1 ] || { [ -n "$resume" ] && [ "$win" != 1 ]; } || full="$base"$'\n\n'"$prompt"
+    build_worker_cmd "$full" || return 2
+    (
+      if [ "$win" != 1 ]; then cd "$w" || exit 2; fi
+      exec timeout -k 10 1200 ${worker_cmd[@]+"${worker_cmd[@]}"}
+    ) < /dev/null >> "$log" 2>&1 &
+    worker_pid=$!
+    seen=0; last=0; change=$SECONDS; tick=0; while kill -0 "$worker_pid" 2>/dev/null; do
       sleep 1
-      kill -0 "$pid" 2>/dev/null || break
+      kill -0 "$worker_pid" 2>/dev/null || break
       tick=$((tick + 1))
       [ $((tick % 2)) -eq 0 ] || continue
-      if [ "$exec_name" = od ]; then pc=$(tail -c +"$basepc" "$log" 2>/dev/null | awk '!x[$0]++{n++} END{print n+0}'); else pc="$(devin_progress "$pid")"; fi
+      pc="$(devin_progress "$worker_pid")"
       [ "$pc" -le 0 ] || seen=1
-      if [ "$pc" -gt "$last" ]; then last="$pc"; change="$SECONDS"; fi
-      if kill -0 "$pid" 2>/dev/null && [ $((SECONDS - change)) -ge "$stall" ] && { [ "$exec_name" = od ] || [ "$seen" = 1 ]; }; then
-        msg="o-run：worker 連續 $stall 秒沒有新進展，提早停止"
-        echo "$msg" | tee -a "$log"
-        kill -TERM "$pid" 2>/dev/null
-        wait "$pid" 2>/dev/null
-        return 0
+      [ "$pc" -le "$last" ] || { last="$pc"; change="$SECONDS"; }
+      if kill -0 "$worker_pid" 2>/dev/null && [ $((SECONDS - change)) -ge "$stall" ] && [ "$seen" = 1 ]; then
+        echo "o-run：worker 連續 $stall 秒沒有新進展，提早停止" | tee -a "$log"
+        stop_worker "$worker_pid"; break
       fi
     done
-    wait "$pid" 2>/dev/null
-    rc=$?
-    if [ "$exec_name" = devin ] && [ "$rc" -ne 0 ] && [ "$fallback_active" = 0 ] && [ "$fallback_model" != off ] && tail -c +"$basepc" "$log" 2>/dev/null | grep -Eq "$quota_re"; then
-      fallback_active=1; devin_model="$fallback_model"
-      msg="o-run：swe-2-1-high 沒額度，改由 $fallback_model 接手"
-      echo "$msg" | tee -a "$log"
+    wait "$worker_pid" 2>/dev/null
+    rc=$?; worker_pid=""; tail -c +"$basepc" "$log" | tail -n 15 > "$work/said"
+    if [ -n "$resume" ] && tail -c +"$basepc" "$log" | grep -q 'No sessions to continue'; then resume=""; continue; fi
+    if [ "$rc" -ne 0 ] && tail -c +"$basepc" "$log" 2>/dev/null | grep -Eq "$quota_re"; then
+      old="$devin_model"; [ -n "$fallback_models" ] || die 1 "模型額度全用完，不是工單的問題；成果保留，等額度恢復用同一條指令重跑 $(grep -o 'reset in [^.]*' "$log" | tail -1)"
+      read -r devin_model fallback_models <<< "$fallback_models"
+      echo "o-run：$old 沒額度，改由 $devin_model 接手" | tee -a "$log"
       prompt="$prompt"$'\n\n前一位執行人因額度用完中途停止，工作區已有部分成果。先看 git status 與 git diff，接著做完，不要重做或還原。'
       continue
     fi
     return "$rc"
   done
 }
-
-finish() {
-  if [ ! -f "$ticket/reviewed" ]; then
-    git -C "$w" add -A >> "$log" 2>&1
-    git -C "$w" commit -qm "o-run work" >> "$log" 2>&1 || true
-    rout="$work/review.out"
-    ( cd "$w" && "$reviewer" "$w" --spec "$spec" --diff "git diff $default_branch...HEAD" ) < /dev/null > "$rout" 2>&1
-    cat "$rout" >> "$log"
-    if grep -qE 'VERDICT: (APPROVE|REJECT)' "$rout"; then
-      : > "$ticket/reviewed"
-      if grep -q 'VERDICT: REJECT' "$rout"; then
-        cat "$rout"
-        exit 5
-      fi
-    else
-      echo "警告：審查未產生裁決，繼續合併" >&2
-    fi
+in_rebase() { [ -d "$(git -C "$w" rev-parse --git-path rebase-merge)" ]; }
+commit_work() {
+  git -C "$w" add -A || return 1
+  if in_rebase; then
+    if git -C "$w" diff --cached --check | grep 'leftover conflict marker'; then return 1; fi
+    GIT_EDITOR=true git -C "$w" rebase --continue
+  else
+    git -C "$w" diff --cached --quiet || git -C "$w" commit -qm "o-run work"
   fi
-  if wt -C "$w" --config-set "pre-merge.verify=\"timeout -k 10 600 bash $copy\"" merge -y "$default_branch" < /dev/null >> "$log" 2>&1; then
-    exit 0
-  fi
-  exit 1
 }
-run_exec "$base" 1
-if run_verify; then finish; fi
-prompt2="$base
-
-$(tail -n 60 "$vout")"
-run_exec "$prompt2" 2
-if run_verify; then finish; fi
-echo "$w"
-exit 1
+review_once() {
+  if [ -f "$ticket/reviewed" ] || [ "$(git -C "$repo" config --get "branch.$branch.oreviewed" 2>/dev/null)" = true ]; then
+    echo "o-run：已審過一次，本輪只跑機械驗收" | tee -a "$log"
+    return
+  fi
+  git -C "$repo" config "branch.$branch.oreviewed" true >> "$log" 2>&1 || die 1 "審查標記寫不進去"
+  if [ ! -f "$ticket/reviewed" ] && ! touch "$ticket/reviewed" 2>>"$log"; then git -C "$repo" config --unset "branch.$branch.oreviewed" >> "$log" 2>&1; die 1 "審查標記寫不進去"; fi
+  lean_config; ( cd "$w" && exec env O_RUN_REVIEW=1 O_REVIEW_CONFIG="$work/devin.json" "$reviewer" "$w" --spec "$spec" --diff "git diff $default_branch...HEAD" ) < /dev/null > "$work/review.out" 2>&1 & held; cat "$work/review.out" >> "$log"
+  if grep -q 'VERDICT: REJECT' "$work/review.out"; then cat "$work/review.out"; adopt_checks || die 5 "審查退件"; resume=""; return 1; fi
+  grep -q 'VERDICT: APPROVE' "$work/review.out" || { ok="已合併，但審查沒有裁決"; echo "警告：審查未產生裁決，繼續合併" >&2; }
+}
+# 成功或救不了就結束；第二次 worker 能救的，把原因留在 $vout 後 return 1
+finish() {
+  local ok="已合併" try
+  if in_rebase; then reason="合併衝突沒解開"; else reason="提交被 hook 擋下"; fi
+  commit_work > "$vout" 2>&1 || { cat "$vout" >> "$log"; return 1; }
+  if git -C "$w" diff --quiet "$default_branch...HEAD"; then ok="工單沒有差異，已收尾"; else review_once || return 1; fi
+  for try in 1 2; do
+    wt -C "$w" --config-set "pre-merge.verify=\"timeout -k 10 600 bash $copy\"" merge -y "$default_branch" < /dev/null > "$vout" 2>&1 && { cat "$vout" >> "$log"; die 0 "$ok"; }
+    cat "$vout" >> "$log"
+    if in_rebase; then
+      reason="合併衝突沒解開"
+      { echo "和主線合併時有衝突。以下檔案裡有衝突標記，兩邊的意思都要保留，解掉標記；不要跑 git 指令，提交由外部做："; git -C "$w" diff --name-only --diff-filter=U; } > "$vout"
+      return 1
+    fi
+  done
+  grep -q 'pre-merge .*verify failed' "$vout" || die 1 "合併失敗，原因見 $log"
+  reason="合併前驗收沒過"; return 1
+}
+prompt="$base"; prev=""; if [ "$fresh" = 0 ] && run_verify; then finish; fi  # 保留的成果已過驗收就不再派
+for round in 1 2 3 4; do
+  run_exec "$prompt" "$round"; wrc=$?
+  reason="派了 $round 次都沒過驗收"; [ "$wrc" = 0 ] || reason="${reason}；worker 最後異常結束 rc=${wrc}：$(grep . "$work/said" | tail -n 1 | tr '\t\r' '  ')"
+  if run_verify; then finish; fi; now="$(cat "$vout")"
+  # 結果和上次一字不差就是空轉；被 20 分鐘上限切斷的（124）還在做，讓它繼續
+  [ "$round" = 1 ] || [ "$wrc" = 124 ] || [ "$now" != "$prev" ] || break
+  prev="$now"; prompt="上一回合結束後的驗收結果如下。接著現有成果做完，不要重做，也不要還原："$'\n'"$(tail -n 60 "$vout")"
+done
+echo "worker 最後的說明（可能指出工單或驗收的問題）："; cat "$work/said"; echo "$w"; exit 1

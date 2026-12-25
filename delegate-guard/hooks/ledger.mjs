@@ -165,31 +165,35 @@ export function gateDispatch({ tool, input = {}, cwd = '', toolUseId = '' }) {
     fs.mkdirSync(STATE_DIR, { recursive: true });
     fs.writeFileSync(ticket, text);
     const acc = extractAcceptance(ticket);
-    if (!acc.ok) { fs.rmSync(ticket, { force: true }); return { deny: acceptDeny(acc.why) }; }
+    const m = CWD_LINE.exec(text);
+    // 只提醒、不擋：缺驗收的照樣派出，所以照樣入帳（noAccept），監督與 Stop 才不會當成已結清
+    if (!acc.ok) return { deny: acceptDeny(acc.why), entries: [{ id, kind: 'agent', status: 'proposed', toolUseId, ticket, noAccept: true, cwd: m ? expand(m[1]) : cwd, createdAt: now }] };
     const snapshot = ticket.replace(/\.md$/, '.sh');
     fs.writeFileSync(snapshot, acc.script);
     pin(ticket, snapshot);
-    const m = CWD_LINE.exec(text);
     return { entries: [{ id, kind: 'agent', status: 'proposed', toolUseId, ticket, snapshot, hash: sha(acc.script), cwd: m ? expand(m[1]) : cwd, createdAt: now }] };
   }
   const cmd = tool === 'Bash' ? String(input.command ?? '') : '';
   const adds = [...stripQuoted(cmd).matchAll(/(?:^|[;&|(\n])\s*(?:\w+=\S*\s+)*dcq\s+add\s+(\S+)(?:\s+(?!easy\b|mid\b|hard\b|\d*[<>])([^\s;&|)<>]+))?/g)];
   if (!adds.length) return null;
   const entries = [];
+  let deny = '';
   for (const [, rawTask, rawCwd] of adds) {
-    const task = expand(rawTask.replace(/^['"]|['"]$/g, ''));
-    if (!path.isAbsolute(task) || /\$/.test(task)) return { deny: acceptDeny(`dcq add 的工單路徑要寫成字面絕對路徑才能核對驗收（拿到的是 ${rawTask}）`) };
-    if (!fs.existsSync(task)) return { deny: acceptDeny(`工單不存在：${task}`) };
-    const acc = extractAcceptance(task);
-    if (!acc.ok) return { deny: acceptDeny(`${task}：${acc.why}`) };
     const id = `d${now.toString(36)}${crypto.randomBytes(2).toString('hex')}`;
+    const base = { id, kind: 'dcq', status: 'proposed', toolUseId, cwd: rawCwd ? expand(rawCwd) : cwd, createdAt: now };
+    const task = expand(rawTask.replace(/^['"]|['"]$/g, ''));
+    let why = '', acc;
+    if (!path.isAbsolute(task) || /\$/.test(task)) why = `dcq add 的工單路徑要寫成字面絕對路徑才能核對驗收（拿到的是 ${rawTask}）`;
+    else if (!fs.existsSync(task)) { deny ||= acceptDeny(`工單不存在：${task}`); continue; }   // dcq 會拒收，沒有派出，不入帳
+    else if (!(acc = extractAcceptance(task)).ok) why = `${task}：${acc.why}`;
+    if (why) { deny ||= acceptDeny(why); entries.push({ ...base, ticket: task, noAccept: true }); continue; }
     const snapshot = path.join(STATE_DIR, `p-${id}.sh`);
     fs.mkdirSync(STATE_DIR, { recursive: true });
     fs.writeFileSync(snapshot, acc.script);
     pin(snapshot);
-    entries.push({ id, kind: 'dcq', status: 'proposed', toolUseId, ticket: task, snapshot, hash: sha(acc.script), cwd: rawCwd ? expand(rawCwd) : cwd, createdAt: now });
+    entries.push({ ...base, ticket: task, snapshot, hash: sha(acc.script) });
   }
-  return { entries };
+  return deny ? { deny, entries } : { entries };
 }
 // 派工憑證寫完即唯讀：擋 Write／Edit 工具與 `>` 重導向這類就地改寫（sed -i 這種換檔的擋不住，靠 sha 比對）。
 // 只寫一次、不再改，所以不影響本外掛；ledger-*.json 會原子 rename 改寫，chmod 無效，不設。
@@ -198,8 +202,20 @@ const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const acceptDeny = (why) => [
   `delegate-guard 派工驗收閘：${why}。`,
   '派給 o 的工單必須帶成果驗收標準：`## 驗收` 章節內一個 ```bash 區塊，寫開工前會失敗、完工後會過的斷言（test／grep -q／diff／跑既有測試），',
-  '不可只有 echo／true、不可 `|| true`。補上再派。另附 `工作目錄：<絕對路徑>`。',
+  '不可只有 echo／true、不可 `|| true`。這張已照常派出，下次請補上。另附 `工作目錄：<絕對路徑>`。',
 ].join('\n');
+
+// 同一則提醒 30 分鐘內只給一次。reroute 的內文帶指令原文，改用「哪條規則」當 key；狀態寫不了就照常提醒。
+const REMIND_TTL_MS = 1800e3;
+export function remindedRecently({ session_id, agent_id }, { kind, via, text }, now = Date.now()) {
+  const key = sha(`${agent_id ?? ''}|${kind}|${kind === 'reroute' ? via : text}`);
+  try {
+    return withLock(path.join(STATE_DIR, `remind-${safeId(session_id)}.json`), (d) => {
+      const live = Object.fromEntries(Object.entries(d ?? {}).filter(([, t]) => now - t < REMIND_TTL_MS));
+      return { value: { ...live, [key]: live[key] ?? now }, result: key in live };
+    });
+  } catch { return false; }
+}
 
 // —— 派出／完工 ——
 const DCQ_ID = /^\d{9,}-\d+-[\w.-]+$/;
@@ -325,6 +341,7 @@ export function runVerify(sid, id, { spawn = spawnSync } = {}) {
   const pre = readLedger(sid).pending.find((p) => p.id === id);
   if (!pre) return { rc: 64, out: `帳本裡沒有 ${id}` };
   if (!isTerminal(pre)) return { rc: 75, out: `${id} 還沒完工（${pre.status}${pre.jobId ? ` job ${pre.jobId}` : ''}），完工後再驗` };
+  if (pre.noAccept) return { rc: 65, out: `${id} 派工時沒有驗收區塊，無法自動重驗；自己檢查成果，回報時明說未驗收` };
   let snap = '';
   try { snap = fs.readFileSync(pre.snapshot, 'utf8'); } catch {}
   if (sha(snap) !== pre.hash) return { rc: 3, out: `派工時的驗收快照被改過：${pre.snapshot}` };
@@ -358,6 +375,11 @@ export function stopCheck(l, sid, { fingerprint = cwdFingerprint } = {}) {
       continue;
     }
     if (!['launched', 'terminal'].includes(p.status) || !isTerminal(p)) continue;
+    if (p.noAccept) {
+      lines.push(`- ${label} 已完工，但派工時沒有驗收區塊，無法自動重驗；自己檢查成果，回報時明說未驗收`);
+      p.reminders = MAX_REMINDERS;
+      continue;
+    }
     if (!p.verified) lines.push(`- ${label} 已完工，主 session 還沒重驗：${runnerCmd(sid, p.id)}`);
     else if (p.stale) lines.push(`- ${label} 驗過之後 cwd 又被改，要重驗：${runnerCmd(sid, p.id)}`);
     else if (p.verified.rc !== 0) lines.push(`- ${label} 重驗失敗 rc=${p.verified.rc}：回報要寫失敗並附原始輸出，不得宣告完成。`);

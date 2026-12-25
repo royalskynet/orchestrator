@@ -32,7 +32,7 @@ fi
 if [ -f "$orun" ] && grep -qF '[ "$stall" -le 600 ]' "$orun" 2>/dev/null && grep -qF 'O_STALL_S:-600' "$orun" 2>/dev/null; then pass "沒進展門檻不准放寬"; else fail "沒進展門檻不准放寬" "缺少 600 秒上限或預設值"; fi
 n=$(grep -cE '^[[:space:]]*run_exec[[:space:]]' "$orun" 2>/dev/null); rc=$?
 case "$n" in ''|*[!0-9]*) n=-1;; esac
-if [ "$rc" -gt 1 ]; then fail "worker 最多兩次" "bin/o-run 讀取失敗"; elif [ "$n" -eq 2 ]; then pass "worker 最多兩次"; else fail "worker 最多兩次" "找到 $n 處，應為 2"; fi
+if [ "$rc" -gt 1 ]; then fail "worker 最多四次" "bin/o-run 讀取失敗"; elif [ "$n" -eq 1 ] && grep -qxF 'for round in 1 2 3 4; do' "$orun"; then pass "worker 最多四次"; else fail "worker 最多四次" "run_exec 找到 $n 處，應為 1 處且在四次迴圈內"; fi
 c=$(grep -oF '"$reviewer" "$w"' "$orun" 2>/dev/null | wc -l | tr -d '[:space:]')
 if [ "$c" = 1 ] && grep -qF '[ ! -f "$ticket/reviewed" ]' "$orun" 2>/dev/null; then pass "模型審查只有一次"; else fail "模型審查只有一次" "reviewer 呼叫次數或 reviewed 判斷不符"; fi
 if [ ! -d "$root/bin" ] || [ ! -d "$root/skills" ]; then fail "不准呼叫 Codex" "缺少 bin 或 skills"; else

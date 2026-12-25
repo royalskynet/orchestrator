@@ -217,8 +217,8 @@ def push_ok():
 def notify(msg):
     if not push_ok():
         return
-    if subprocess.run(["sh", "-c", "command -v hpush"], capture_output=True).returncode == 0:
-        subprocess.run(["hpush", msg], capture_output=True)
+    if subprocess.run(["sh", "-c", "command -v alert-push"], capture_output=True).returncode == 0:
+        subprocess.run(["alert-push", msg], capture_output=True)
 
 
 def needs_retest(path, results):

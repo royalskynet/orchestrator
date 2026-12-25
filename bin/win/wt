@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# Windows 的 wt 是 Windows Terminal，worktrunk 在 winget 叫 git-wt
+exec git-wt "$@"

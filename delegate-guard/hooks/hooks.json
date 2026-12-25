@@ -21,6 +21,12 @@
         "hooks": [
           { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool.mjs\"", "timeout": 3 }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "if": "Bash(*o-run *)", "command": "t=\"$HOME/.claude/skills/o/scripts/o-tend.py\"; grep -qs 'def wake' \"$t\" || exit 0; exec python3 \"$t\" wake", "asyncRewake": true, "timeout": 21600 }
+        ]
       }
     ],
     "PostToolUseFailure": [

@@ -31,7 +31,7 @@ Checklist focus:
 
 End with one fenced json block and nothing after it:
 ```json
-{"commit":"{{SCHEMA_COMMIT}}","checked":["file:line and what you confirmed there"],"blockers":[{"path":"…","line":1,"harm":"…","reach":"normal|rare","proof":{"kind":"test|repro|trace","detail":"…"}}],"notes":["…"]}
+{"commit":"{{SCHEMA_COMMIT}}","checked":["file:line and what you confirmed there"],"blockers":[{"path":"…","line":1,"harm":"…","reach":"normal|rare","check":"single-line bash: non-zero now, 0 once fixed","proof":{"kind":"test|repro|trace","detail":"…"}}],"notes":["…"]}
 ```
 Use an empty list where you have nothing.
 Use `"reach":"rare"` only for a situation normal use cannot hit, or for a small flaw in the test code itself. Always use `"reach":"normal"` for security, permissions, data loss, credential or personal-data exposure, or weakened acceptance.

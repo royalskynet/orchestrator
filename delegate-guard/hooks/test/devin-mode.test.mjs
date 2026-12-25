@@ -5,6 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, execFileSync } from 'node:child_process';
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'dm-'));
+// 案例裡的 /work/repo 換成真的暫存 repo：擋板只擋確定寫進 repo 的指令，要看得到 .git
+const REPO = path.join(fs.realpathSync(T), 'work/repo');
+fs.mkdirSync(path.join(REPO, '.git'), { recursive: true });
+const real = (x) => JSON.parse(JSON.stringify(x).replaceAll('/work/repo', REPO));
 process.env.DEGUARD_STATE = path.join(T, 'state');
 process.env.DEGUARD_LOG = path.join(T, 'log');
 process.env.DEGUARD_POLICY = path.join(T, 'policy.conf');
@@ -15,7 +19,7 @@ fs.writeFileSync(path.join(process.env.DEGUARD_AGENTS_DIR, 'big.md'), '---\nname
 const { devinDecision, subagentModel } = await import('../devin-mode.mjs');
 const setPolicy = (s) => fs.writeFileSync(process.env.DEGUARD_POLICY, s);
 let n = 0; const sid = () => `s${++n}`;
-const d = (s, tool, input, cwd = '/work/repo') => devinDecision({ sid: s, tool, input, cwd });
+const d = (s, tool, input, cwd = '/work/repo') => devinDecision(real({ sid: s, tool, input, cwd }));
 const denied = (r) => r?.kind === 'gate';
 const forbiddenLogs = () => { try { return fs.readFileSync(process.env.DEGUARD_LOG, 'utf8').split('\n').filter((l) => l.includes('devin-forbidden')).length; } catch { return 0; } };
 const shadowLines = () => { try { return fs.readFileSync(process.env.DEGUARD_LOG, 'utf8').split('\n').filter((l) => l.includes('shadow\tdevin-unknown')); } catch { return []; } };
@@ -77,7 +81,7 @@ setPolicy('agent.cc=on\norder.default=devin\n');
 }
 { const s = sid();   // 審查反例：不能靠關鍵字、cd /tmp、git、路徑技巧放行整條
   for (const c of ['echo o-run; echo x > src/a.js', 'mkdir -p src > src/a.js', 'cd /tmp; echo x > /work/repo/src/a.js',
-    'git status; echo x > src/a.js; git add src/a.js', 'echo x > src/.config/a.js', 'echo x > task/../src/a.js', 'echo hi > /dev/null.txt', 'echo hi &> src/out.txt', 'tee /tmp/log a.js', 'tee /tmp/log README', "echo x > 'src/a b.js'"])
+    'git status; echo x > src/a.js; git add src/a.js', 'echo x > src/.config/a.js', 'echo x > task/../src/a.js', 'echo hi > null.txt', 'echo hi &> src/out.txt', 'tee /tmp/log a.js', 'tee /tmp/log README', "echo x > 'src/a b.js'"])
     assert.ok(denied(d(`${s}${c.length}`, 'Bash', { command: c })), `反例要擋：${c}`);
   assert.equal(d(`${s}t`, 'Write', { file_path: '/work/repo/task/plan.md' }), null, 'task/ 整個目錄放行');
   assert.equal(d(`${s}n`, 'Bash', { command: 'echo hi > /dev/null; echo y 2>/dev/null' }), null, '/dev/null 放行');
@@ -119,8 +123,9 @@ for (const cmd of ['bash /Users/you/dev/orchestrator/bin/o-run /work/repo /tmp/t
   assert.ok(denied(edit()), `派工後重新計數 3：${cmd}`);
   assert.equal(edit(), null, `派工後第 4 次放行：${cmd}`);
 }
-const run = (extra) => execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'delegate-guard.mjs')], { input: JSON.stringify({ session_id: sid(), tool_name: 'Edit', tool_input: { file_path: '/work/repo/a.js' }, cwd: '/work/repo', ...extra }), env: process.env }).toString();
-assert.match(run({}), /"permissionDecision":"deny"/, '主 session 被擋（端到端）');
+const run = (extra) => execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'delegate-guard.mjs')], { input: JSON.stringify(real({ session_id: sid(), tool_name: 'Edit', tool_input: { file_path: '/work/repo/a.js' }, cwd: '/work/repo', ...extra })), env: process.env }).toString();
+const REMIND = /^\{"hookSpecificOutput":\{"hookEventName":"PreToolUse","additionalContext":"提醒（沒有擋/;   // 只提醒：沒有 permissionDecision
+assert.match(run({}), REMIND, '主 session 收到提醒（端到端）');
 assert.equal(run({ agent_id: 'a1' }), '', '預設 shadow，不擋（端到端）');
 { const s = sid();
   const body = "A -> B => C\nn > 3\n> 引用\n";
@@ -185,28 +190,29 @@ assert.equal(run({ agent_id: 'a1' }), '', '預設 shadow，不擋（端到端）
 
   setPolicy('order.default=devin\nguard.subagent=enforce\n');
   meta('e2e', 'opus1', 'claude-opus-5-5'); meta('e2e', 'hk1', 'haiku'); meta('e2e', 'hk2', 'claude-haiku-5-5');
-  assert.match(hookSub('e2e', 'opus1', 'general-purpose', 'Edit', editSrc), /"permissionDecision":"deny"/, 'enforce：Opus meta 寫程式檔');
+  assert.match(hookSub('e2e', 'opus1', 'general-purpose', 'Edit', editSrc), REMIND, 'enforce：Opus meta 寫程式檔');
   assert.equal(hookSub('e2e', 'hk1', 'general-purpose', 'Edit', editSrc), '', 'enforce：Haiku 別名');
   assert.equal(hookSub('e2e', 'hk2', 'o-worker', 'Edit', editSrc), '', 'enforce：Haiku 完整 id');
   assert.equal(hookSub('e2e', 'nometa1', 'tiny', 'Edit', editSrc), '', 'enforce：frontmatter haiku');
-  assert.match(hookSub('e2e', 'nometa2', 'big', 'Edit', editSrc), /"permissionDecision":"deny"/, 'enforce：frontmatter 外不算');
-  assert.match(hookSub('e2e', 'nometa3', 'general-purpose', 'Edit', editSrc), /"permissionDecision":"deny"/, 'enforce：模型查不到當非 Haiku');
+  assert.match(hookSub('e2e', 'nometa2', 'big', 'Edit', editSrc), REMIND, 'enforce：frontmatter 外不算');
+  assert.match(hookSub('e2e', 'nometa3', 'general-purpose', 'Edit', editSrc), REMIND, 'enforce：模型查不到當非 Haiku');
   assert.equal(hookSub('e2e', 'opus1', 'general-purpose', 'Write', { file_path: '/tmp/x.md' }), '', 'enforce：/tmp 規劃路徑');
   assert.equal(hookSub('e2e', 'opus1', 'general-purpose', 'Bash', { command: 'ls -la' }), '', 'enforce：唯讀 Bash');
-  assert.match(hookSub('e2e', 'opus1', 'general-purpose', 'Bash', { command: 'echo x > src/a.js' }), /"permissionDecision":"deny"/, 'enforce：Bash 重導向寫 src');
+  assert.match(hookSub('e2f', 'opus1', 'general-purpose', 'Bash', { command: 'echo x > src/a.js' }), REMIND, 'enforce：Bash 重導向寫 src');
   let seq = '';
   for (let i = 0; i < 4; i++) seq += hookSub('e2e', 'cnt1', 'general-purpose', 'Edit', editSrc) ? 'D' : 'A';
-  assert.equal(seq, 'DDDA', '子代理每擋 3 次放行 1 次');
+  assert.equal(seq, 'DAAA', '同一則提醒只說一次，之後安靜放行');
   setPolicy('order.default=od\nguard.subagent=enforce\n');
   assert.equal(hookSub('e2e', 'opus1', 'general-purpose', 'Edit', editSrc), '', 'order=od 時 enforce 不擋');
   setPolicy('order.default=devin\n');
 }
-{ const s = sid();   // W1 第 5 輪：cd 後寫相對檔仍 fail-closed 誤擋；Bash deny 訊息只放靜態指引
-  const r = d(s, 'Bash', { command: 'cd /tmp/x && echo hi > out.log' });
-  assert.ok(denied(r), 'cd 後寫相對檔仍被擋');
+{ const s = sid();   // cd 到字面目錄會跟著走；Bash deny 訊息只放靜態指引
+  assert.equal(d(s, 'Bash', { command: 'cd /tmp/x && echo hi > out.log' }), null, 'cd 到規劃區後寫相對檔放行');
+  const r = d(s, 'Bash', { command: 'cd /work/repo/src && echo hi > out.log' }, '/work');
+  assert.ok(denied(r), 'cd 進 repo 後寫相對檔要擋');
   const t = r.text;
-  assert.ok(t.includes('session cwd（/work/repo）'), '訊息帶 session cwd');
-  assert.ok(t.includes('不追蹤'), '訊息說明不追蹤指令內的 cd');
+  assert.ok(t.includes('session cwd（/work）'), '訊息帶 session cwd');
+  assert.ok(t.includes('字面的 cd'), '訊息說明只追蹤字面的 cd');
   assert.ok(t.includes('絕對路徑'), '訊息指引改用絕對路徑');
   assert.ok(/auto mode/.test(t), 'D 界線句');
   assert.ok(!t.includes('skills-archive'), '訊息不含已封存的 skills-archive 指標');
@@ -243,10 +249,10 @@ assert.equal(run({ agent_id: 'a1' }), '', '預設 shadow，不擋（端到端）
 // P1-a 2026-12-20：切段尊重引號（單引號全字面、雙引號認 \" 跳脫、引號外 \; 不切）
 { for (const c of [`grep -nE 'cp|mv' ~/dev/a/b.sh`, `echo 'a;rm b'`, `grep -n "x|rm y" ~/dev/a.txt`])
     assert.equal(d(sid(), 'Bash', { command: c }), null, `P1-a 引號內分隔符不誤擋：${c}`);
-  for (const c of [`grep x a | rm ~/dev/a/b.js`, `echo a; mv ~/dev/a/x.js ~/dev/b/x.js`, `cat a.txt > ~/dev/orchestrator/out.txt`])
+  for (const c of [`grep x a | rm /work/repo/a/b.js`, `echo a; mv /work/repo/a/x.js /work/repo/b/x.js`, `cat a.txt > /work/repo/out.txt`])
     assert.ok(denied(d(sid(), 'Bash', { command: c })), `P1-a 引號外仍擋：${c}`);
   // P1-a2 2026-12-20：雙引號內 \\ 是字面反斜線，後面的 " 結束字串
-  assert.ok(denied(d(sid(), 'Bash', { command: String.raw`grep -F "\\" a.txt; rm ~/dev/a/b.js` })), 'P1-a2 雙引號內 \\\\ 後接 ; rm 必須擋');
+  assert.ok(denied(d(sid(), 'Bash', { command: String.raw`grep -F "\\" a.txt; rm /work/repo/a/b.js` })), 'P1-a2 雙引號內 \\\\ 後接 ; rm 必須擋');
   assert.equal(d(sid(), 'Bash', { command: String.raw`echo "a\"; rm b"` }), null, 'P1-a2 雙引號內 \\" 仍在引號內放行');
 }
 // 誤擋修正 2026-12-23：bot 筆記、被派工的 worker、只是文字的 > 與寫檔字樣。HOME 換成假的，整支 hook 端對端跑。
@@ -263,41 +269,72 @@ assert.equal(run({ agent_id: 'a1' }), '', '預設 shadow，不擋（端到端）
   const hookSays = (tool_name, tool_input, cwd, transcript_path) => {
     const out = execFileSync('node', [path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'delegate-guard.mjs')],
       { input: JSON.stringify({ session_id: sid(), tool_name, tool_input, cwd, transcript_path }), env: { ...process.env, HOME: H } }).toString();
-    return out.includes('"deny"') ? 'deny' : 'pass';
+    assert.ok(!/"(permissionDecision|decision)"/.test(out), '流程閘不得做權限決定');
+    return out.includes('提醒（沒有擋') ? 'remind' : 'pass';
   };
   const check = (want, name, ...a) => assert.equal(hookSays(...a), want, name);
   const write = (f) => ['Write', { file_path: f, content: 'x' }], bash = (command) => ['Bash', { command }];
 
   check('pass', 'bot 寫自己的 SOUL.md', ...write(`${alice}/SOUL.md`), alice);
   check('pass', 'bot 寫自己的 memory/*.md', ...write(`${alice}/memory/a.md`), alice);
-  check('deny', 'bot 寫別的 bot', ...write(`${H}/.orca/bots/bob/SOUL.md`), alice);
-  check('deny', 'bot 寫自己的非筆記檔', ...write(`${alice}/config.json`), alice);
-  check('deny', '從別處寫 bot 筆記', ...write(`${alice}/SOUL.md`), repo);
-  check('deny', 'memory/../ 跳出', ...write(`${alice}/memory/../../bob/SOUL.md`), alice);
+  check('remind', 'bot 寫別的 bot', ...write(`${H}/.orca/bots/bob/SOUL.md`), alice);
+  check('remind', 'bot 寫自己的非筆記檔', ...write(`${alice}/config.json`), alice);
+  check('remind', '從別處寫 bot 筆記', ...write(`${alice}/SOUL.md`), repo);
+  check('remind', 'memory/../ 跳出', ...write(`${alice}/memory/../../bob/SOUL.md`), alice);
 
   check('pass', 'worker 寫自己的 worktree', ...write(`${wt}/src/a.js`), wt, worker);
   check('pass', 'worker 用 Bash 寫自己的 worktree', ...bash(`echo x > ${wt}/src/a.js`), wt, worker);
   for (const c of ['cd src && echo x > a.js', 'cd /tmp && echo x > a.txt', `awk '{print $1}' src/a.js > ${wt}/src/b.txt`,
     `v=1; printf '%s' "$v" > src/v.txt`, "cat > README.md <<'EOF'\n  cd ..\nEOF"]) check('pass', `worker 目的地明確：${c}`, ...bash(c), wt, worker);
-  for (const c of ['echo x > "$HOME/dev/repo/n.txt"', 'cp src/a.js $D', `cd ${repo} && echo x > src/a.js`, 'cd && echo x > a.js', 'cd "$X"; echo x > a.js', 'cd out && echo x > a.js',
-    'echo x > ~bob/a.js', 'echo $v > $D/a.js', `source /dev/stdin <<'E'\ncd ${repo}\nE\necho x > src/a.js`, `. /tmp/env.sh; echo x > src/a.js`, 'echo "$(cp src/a.js $D)" > src/v.txt', `bash <<'E'\ncd ${repo}\nsed -i s/a/b/ src/a.js\nE`, `sh -c 'echo x > "$HOME/a.js"'`, "python3 - <<'E'\nimport os\nos.chdir(os.environ['X'])\nopen('src/a.js','w').write('1')\nE"]) check('deny', `worker 目的地不明或在外：${c}`, ...bash(c), wt, worker);
-  check('deny', 'worker 寫別的 repo', ...write(`${repo}/src/a.js`), wt, worker);
-  check('deny', 'worktree 內連結指到外面', ...write(`${wt}/out/a.js`), wt, worker);
-  check('deny', 'worktree 的 .git 指標', ...write(`${wt}/.git`), wt, worker);
-  check('deny', 'worker 站在 main checkout', ...write(`${repo}/src/a.js`), repo, worker);
-  check('deny', '沒有對話檔', ...write(`${wt}/src/a.js`), wt);
-  check('deny', '一般主 session', ...write(`${wt}/src/a.js`), wt, transcript('plain', [user('hi'), say]));
-  check('deny', '前言在第一個回覆之後', ...write(`${wt}/src/a.js`), wt, transcript('late', [user('hi'), say, user(PRE)]));
-  check('deny', '前言只在工具輸出', ...write(`${wt}/src/a.js`), wt, transcript('tool', [user([{ type: 'tool_result', content: PRE }]), say]));
+  for (const c of ['echo x > "$HOME/dev/repo/n.txt"', `cd ${repo} && echo x > src/a.js`, 'cd out && echo x > a.js',
+    'echo x > ~bob/a.js', `source /dev/stdin <<'E'\ncd ${repo}\nE\necho x > src/a.js`, `. /tmp/env.sh; echo x > src/a.js`, 'echo "$(cp src/a.js $D)" > src/v.txt', `bash <<'E'\ncd ${repo}\nsed -i s/a/b/ src/a.js\nE`]) check('remind', `worker 目的地不明或在外：${c}`, ...bash(c), wt, worker);
+  const ticket = path.join(H, '.local/share/o/tickets/t1');
+  for (const d of ['d', 'real']) fs.mkdirSync(path.join(ticket, d), { recursive: true });
+  fs.writeFileSync(path.join(ticket, 'a.txt'), 'a');
+  const links = { l: `${repo}/src`, m: 'l', 'f.js': `${repo}/src/a.js`, 'new.js': `${repo}/src/new.js`, 'd/l': `${repo}/src`, ok: 'real' };
+  for (const [name, to] of Object.entries(links)) fs.symlinkSync(to, path.join(ticket, name));
+  fs.symlinkSync(`${repo}/src/new.js`, `${wt}/new.js`); fs.symlinkSync('out', `${wt}/m2`); fs.symlinkSync(`${repo}/src`, `${wt}/n\nk`);
+  // 換目錄與動到 .git 的變形；pass 是不能因此誤擋的日常寫法。一次列出全部不符，方便看漏了哪些
+  const escapes = JSON.parse(fs.readFileSync(new URL('./worker-escape.json', import.meta.url), 'utf8'));
+  const wrong = Object.entries(escapes).flatMap(([want, list]) => list.filter((c) => hookSays(...bash(c.replaceAll('{R}', repo).replaceAll('{W}', wt).replaceAll('{T}', ticket)), wt, worker) !== (want === 'deny' ? 'remind' : want)).map((c) => `${want} ${JSON.stringify(c)}`));
+  assert.deepEqual(wrong, [], `worker 變形不符 ${wrong.length}：\n${wrong.join('\n')}`);
+  check('remind', '連結指向還不存在的檔', ...write(`${wt}/new.js`), wt, worker);
+  check('remind', '.GIT 大小寫', ...write(`${wt}/.GIT`), wt, worker);
+  check('remind', '經連結再 ..', ...write(`${wt}/out/../a.js`), wt, worker);
+  check('remind', 'worker 寫別的 repo', ...write(`${repo}/src/a.js`), wt, worker);
+  check('remind', 'worktree 內連結指到外面', ...write(`${wt}/out/a.js`), wt, worker);
+  check('remind', 'worktree 的 .git 指標', ...write(`${wt}/.git`), wt, worker);
+  check('remind', 'worker 站在 main checkout', ...write(`${repo}/src/a.js`), repo, worker);
+  check('remind', '沒有對話檔', ...write(`${wt}/src/a.js`), wt);
+  check('remind', '一般主 session', ...write(`${wt}/src/a.js`), wt, transcript('plain', [user('hi'), say]));
+  check('remind', '前言在第一個回覆之後', ...write(`${wt}/src/a.js`), wt, transcript('late', [user('hi'), say, user(PRE)]));
+  check('remind', '前言只在工具輸出', ...write(`${wt}/src/a.js`), wt, transcript('tool', [user([{ type: 'tool_result', content: PRE }]), say]));
 
   const py = (...l) => `python3 - <<'E'\n${l.join('\n')}\nE`;
   for (const c of [`orca automations edit a --prompt 'use sed -i on src/a.js'`, `awk '{print $1" => "$2" x"}' src/a.js > /tmp/o.txt`,
     py("open('/tmp/o','w').write(open('src/a.js').read())"), py("open('/tmp/o','w').write(open('src/a.js', mode='r').read())"), py(`open('/tmp/t.js','w').write('import { writeFileSync } from "node:fs";')`)]) check('pass', `文字不是寫檔：${c}`, ...bash(c), repo);
   for (const c of [`orca automations edit a --prompt 'x' ; sed -i '' s/a/b/ src/a.js`, 'orca automations edit a --prompt "$(sed -i s/a/b/ src/a.js)"',
-    `orca automations edit a --prompt x > src/a.js`, `bash -c "echo x > 'src/a.js'"`, `eval "echo x > 'src/a.js'"`, `awk '{print > "src/a.js"}' in.txt`,
-    `awk '{system("echo a=>\"src/a.js\"")}' in.txt`, py("open('/tmp/o','w').write('1')", "open('src/a.js','w').write('1')"),
-    py("open('/tmp/o','w').write('1')", "print(1, file=open('src/o.txt','x'))"), py("open('/tmp/o','w').write(open('src/a.js').read())", "print(1, file=open('src/o.txt', mode='w'))"),
-    py('import os', "open('/tmp/o','w').write('1')", "os.replace('/tmp/o','src/a.js')")]) check('deny', `仍要擋：${c}`, ...bash(c), repo);
+    `orca automations edit a --prompt x > src/a.js`, `bash -c "echo x > 'src/a.js'"`, `eval "echo x > 'src/a.js'"`, 
+    py("open('/tmp/o','w').write('1')", "open('src/a.js','w').write('1')"),
+    py("open('/tmp/o','w').write('1')", "print(1, file=open('src/o.txt','x'))"), py("open('/tmp/o','w').write(open('src/a.js').read())", "print(1, file=open('src/o.txt', mode='w'))")]) check('remind', `仍要擋：${c}`, ...bash(c), repo);
+  // 交給 bash -c、heredoc、eval、$( ) 執行的文字，主 session 也要判目的地
+  fs.mkdirSync(path.join(H, '.local/stage'), { recursive: true });   // 規劃區裡有通到 repo 的同名連結
+  fs.mkdirSync(path.join(H, '.local/clean'), { recursive: true });
+  fs.symlinkSync(path.join(repo, 'src/a.js'), path.join(H, '.local/stage/a.js'));
+  fs.writeFileSync(path.join(repo, 'src/b.js'), 'b');
+  fs.symlinkSync(path.join(repo, 'src/new.js'), path.join(H, '.local/stage/new.js'));   // 指向還不存在的檔
+  fs.symlinkSync(path.join(repo, 'newdir'), path.join(H, '.local/stage/dirlink'));
+  fs.mkdirSync(path.join(H, '.claude/hooks'), { recursive: true });
+  const read = (f) => JSON.parse(fs.readFileSync(new URL(f, import.meta.url), 'utf8'));
+  const nested = read('./nested-shell.json'), claude = read('./claude-path.json');   // 後者：提到 ~/.claude/ 不代表寫的是 ~/.claude
+  for (const k of ['deny', 'pass']) nested[k].push(...claude[k]);
+  const off = Object.entries(nested).flatMap(([want, list]) => list.filter((c) => hookSays(...bash(c.replaceAll('{R}', repo).replaceAll('{H}', H)), repo) !== (want === 'deny' ? 'remind' : want)).map((c) => `${want} ${JSON.stringify(c)}`));
+  assert.deepEqual(off, [], `巢狀 shell 與 ~/.claude 不符 ${off.length}：\n${off.join('\n')}`);
+  // 看不出寫到哪裡的寫法：owner 2026-12-24 定「一切以減少誤擋為原則」，放行並記 shadow。這是已知缺口，不是證明安全
+  const unsure = read('./unsure.json');
+  const fill = (c) => c.replaceAll('{R}', repo).replaceAll('{W}', wt).replaceAll('{T}', ticket).replaceAll('{H}', H);
+  for (const c of unsure.main) check('pass', `看不出目的地：${c}`, ...bash(fill(c)), repo);
+  for (const c of unsure.worker) check('pass', `worker 看不出目的地：${c}`, ...bash(fill(c)), wt, worker);
   fs.rmSync(H, { recursive: true });
 }
 console.log('ALL PASS');

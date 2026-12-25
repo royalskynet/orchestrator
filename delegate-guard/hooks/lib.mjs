@@ -1,6 +1,6 @@
 // delegate-guard 共用：路徑、log、訊號與動作判定（純函式，hook 與 replay 共用）。派工帳本在 ledger.mjs。
 // 設計：DESIGN-v0.2.md＋v0.3（改派三類、派工驗收閘、完工後主 session 重驗）。
-// 動作：建議派（additionalContext，不擋）／直接改派（deny，直到真的派出或明示自做；每段最多擋 3 次）／無法派（不擋，說原因）。
+// 動作：建議派（additionalContext，不擋）／建議改派（同樣只提醒；每段最多記 3 次）／無法派（不擋，說原因）。
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,7 +88,7 @@ export function stripQuoted(command) {
 }
 // o 的禁區（o-worker.md：~/.claude/**、.git/config、launchd、憑證、LCT／CoinW 內部資料）→ 無法派
 const FORBIDDEN = /(?:~|\/Users\/[^/\s]+)\/\.claude\/|\.git\/config\b|\blaunchctl\b|LaunchAgents|\.creds\b|\b[A-Z_]*(?:TOKEN|API_KEY|SECRET)\b|\bLCT\b|\bCoinW\b/i;
-const stripClaudePath = (s) => String(s ?? '').replace(/(?:~|\/Users\/[^/\s]+)\/\.claude\//g, '');
+export const stripClaudePath = (s) => String(s ?? '').replace(/(?:~|\/Users\/[^/\s]+)\/\.claude\//g, '');
 const SELF_MARK = /#\s*deguard:self\b\s*(.*)$/m;
 const RUNNER = /(?:^|\/)scripts\/verify\.mjs\b/;
 export const WRITE_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit']);
@@ -284,8 +284,8 @@ export const onWorkerBack = (st) => (st.reroute?.pending ? { ...st, reroute: { .
 
 // —— 動作文字 ——
 export const suggestText = (why) => [
-  `delegate-guard 建議派工（${why}）：剩下的機械工作量大、難度低，派給 o-run 比在主 session 做省。`,
-  '可照抄：/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]（本 session 不再提示）',
+  `delegate-guard 建議派工（${why}）：剩下的機械工作派給 o-run 較省。`,
+  '可照抄：/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]（本 session 不再提示）',
 ].join('\n');
 
 const noneText = (via, why) => `delegate-guard：這段已達改派線（${via}），但判定無法派——${why}。留在主 session 做，本段不再提示。`;
@@ -295,7 +295,7 @@ const ACCEPT_FORMAT = [
   '1. 建工單目錄 ~/.local/share/o/tickets/<名稱>/，在裡面寫 SPEC.md。',
   '2. 同目錄寫 verify.sh：放開工前會失敗、完工後會過的斷言；不可只有 echo／true／|| true。',
   '3. 用背景執行跑，下一行逐字照用（把 <repo> 與 <工單目錄> 換成實際值）：',
-  '/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]',
+  '/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]',
   '完工後主 session 要自己重跑 verify.sh，不採信執行器自述。',
 ];
 
@@ -303,14 +303,14 @@ export function rerouteText({ via, cls, why, tool, input, cwd, prompt, sid }) {
   const what = tool === 'Bash' ? String(input.command ?? '').slice(0, 400) : `${tool} ${targetPath(input)}`;
   const scope = cls === 'full'
     ? `全權派（${why}）：本段剩下的工作整包派出，目標＝使用者原話（全文 ${goalFile(sid)}）：${String(prompt || '').slice(0, 1500).replace(/\s+/g, ' ')}`
-    : `部分派（${why}）：只派「被擋的這一動＋同類剩下的批次」，設計取捨、找根因留在主 session。`;
+    : `部分派（${why}）：只派「同類剩下的批次」，設計取捨、找根因留在主 session。`;
   return [
-    `delegate-guard 直接改派（${via}）：這一動不在主 session 執行，改用 o-run 派工。`,
+    `delegate-guard 建議改派（${via}）：這類工作改用 o-run 派工較省。`,
     scope,
-    `被擋的這一動：${what.replace(/\s+/g, ' ')}`,
+    `觸發的這一動：${what.replace(/\s+/g, ' ')}`,
     `工作目錄：${cwd || '(填絕對路徑)'}`,
     ...ACCEPT_FORMAT,
-    '確實無法派（要判斷力、要本段即時上下文、碰憑證）：Bash 指令加 `# deguard:self <理由>` 重送。',
+    '不適合派（要判斷力、要本段即時上下文、碰憑證）就直接做；Bash 加 `# deguard:self <理由>` 可不再提醒。',
   ].join('\n');
 }
 

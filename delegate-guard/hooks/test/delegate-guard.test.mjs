@@ -13,6 +13,7 @@ process.env.DEGUARD_LOG = `${tmp}/log`;
 process.env.DEGUARD_OFF_FILE = `${tmp}/off`;
 process.env.DEGUARD_POLICY = `${tmp}/no-policy.conf`;   // 隔離真實 policy.conf（本機 order.default=devin 會讓 devin 模式攔掉這裡的寫檔測試）
 process.env.DEGUARD_DCQ_HOME = `${tmp}/dcq`;
+process.env.CLAUDE_DEFERRED_DIR = `${tmp}/deferred`;
 for (const d of ['pending', 'running', 'done', 'failed']) fs.mkdirSync(`${tmp}/dcq/${d}`, { recursive: true });
 
 const L = await import('../lib.mjs');
@@ -253,19 +254,19 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
 {
   const t = L.suggestText('測試');
   assert.ok(t.split('\n').length <= 2, `提示文字超過 2 行（${t.split('\n').length}）`);
-  assert.match(t, /\/Users\/host\/dev\/orchestrator\/bin\/o-run <repo> <工單目錄> \[devin\|od\]/, '缺 o-run 指令');
+  assert.match(t, /\/Users\/host\/dev\/orchestrator\/bin\/o-run <repo> <工單目錄> \[devin\]/, '缺 o-run 指令');
   assert.doesNotMatch(t, /o-worker|派 ?o[（(]/, '仍含 o-worker／派 o');
 }
 // rerouteText：改用 o-run 三步派工，保留被擋動作、工作目錄、授權範圍與 deguard:self 出口
 {
   const base = { via: 'S5 full-test', cls: 'partial', why: '單一動作訊號只授權這一類動作', tool: 'Bash', input: { command: 'npm test' }, cwd: '/x', prompt: '改完全部', sid: 's' };
   const t = L.rerouteText(base);
-  assert.match(t, /被擋的這一動：npm test/);
+  assert.match(t, /觸發的這一動：npm test/);
   assert.match(t, /工作目錄：\/x/);
   assert.match(t, /部分派/);
   assert.match(t, /~\/\.local\/share\/o\/tickets\/<名稱>\/，在裡面寫 SPEC\.md/);
   assert.match(t, /verify\.sh：放開工前會失敗、完工後會過的斷言；不可只有 echo／true／\|\| true/);
-  assert.ok(t.split('\n').includes('/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin|od]'), 'o-run 指令要逐字獨立一行');
+  assert.ok(t.split('\n').includes('/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]'), 'o-run 指令要逐字獨立一行');
   assert.match(t, /# deguard:self <理由>/);
   assert.doesNotMatch(t, /o-worker|Agent\(/, '改派提示仍含舊 o-worker／Agent 指引');
   assert.match(L.rerouteText({ ...base, cls: 'full' }), /全權派/);
@@ -336,6 +337,7 @@ const GOOD = `test -f ${work}/out.txt && grep -q done ${work}/out.txt`;
   assert.equal(G.gateDispatch({ tool: 'Agent', input: { subagent_type: 'Explore', prompt: 'x' } }), null, '非 o-worker 不閘');
   assert.equal(G.gateDispatch({ tool: 'Bash', input: { command: 'ls' } }), null);
   assert.ok(G.gateDispatch({ tool: 'Bash', input: { command: 'dcq add "$D/t.md" /x' } }).deny, 'dcq add 變數路徑要擋');
+  assert.deepEqual(G.gateDispatch({ tool: 'Bash', input: { command: 'dcq add /no/such/t.md /x' } }).entries, [], '工單不存在＝沒派出，不入帳');
   const tk = `${tmp}/t1.md`; fs.writeFileSync(tk, ticketText(GOOD));
   const d = G.gateDispatch({ tool: 'Bash', input: { command: `DCQ_ORDER=default dcq add ${tk} ${work} easy` }, toolUseId: 'tu2' });
   assert.equal(d.entries[0].ticket, tk);
@@ -516,12 +518,30 @@ const hook = (file, payload) => execFileSync('node', [path.join(dir, '..', file)
 {
   assert.equal(hook('prompt.mjs', { session_id: 'e1', prompt: '每個檔都看一下' }), '', 'S6 2 分 → 放行');
   const out = JSON.parse(hook('delegate-guard.mjs', { session_id: 'e1', tool_name: 'Agent', tool_input: { subagent_type: 'o-worker', prompt: '去做' }, tool_use_id: 'e', cwd: work }));
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /驗收閘/);
+  assert.match(out.hookSpecificOutput.additionalContext, /驗收閘/);
+  assert.equal(out.hookSpecificOutput.permissionDecision, undefined, '只提醒，不擋');
+  assert.equal(hook('delegate-guard.mjs', { session_id: 'e1', tool_name: 'Agent', tool_input: { subagent_type: 'o-worker', prompt: '去做' }, tool_use_id: 'e', cwd: work }), '', '同一則不重複');
   assert.equal(hook('delegate-guard.mjs', { session_id: 'e1', agent_id: 'sub', tool_name: 'Bash', tool_input: { command: 'npm test' } }), '', '子代理內不計');
   assert.equal(hook('delegate-guard.mjs', '{not json'), '');
-  const blocked = JSON.parse(hook('stop.mjs', { session_id: 'sess-life' }) || '{}');
-  assert.equal(blocked.decision, 'block', 'C、D 完工未重驗 → 擋');
-  assert.match(blocked.reason, /還沒重驗/);
+  // 只提醒之後：缺驗收的派工照樣入帳，監督不得當成全結清，Stop 說一次無法自動重驗
+  hook('delegate-guard.mjs', { session_id: 'na', tool_name: 'Agent', tool_input: { subagent_type: 'o-worker', prompt: '去做' }, tool_use_id: 'n1', cwd: work });
+  hook('post-tool.mjs', { session_id: 'na', hook_event_name: 'PostToolUse', tool_name: 'Agent', tool_input: {}, tool_use_id: 'n1', tool_response: { status: 'completed', agentId: 'n' } });
+  const na = G.readLedger('na').pending;
+  assert.deepEqual(na.map((p) => [p.status, p.noAccept]), [['terminal', true]]);
+  assert.equal(G.runVerify('na', na[0].id).rc, 65);
+  assert.throws(() => execFileSync('node', [path.join(dir, '../../scripts/session-verify.mjs'), 'na'], { stdio: 'pipe' }), '沒驗收的派工不能 PASS');
+  G.updateLedger('na', (l) => { assert.match(G.stopCheck(l, 'na'), /沒有驗收區塊/); assert.equal(G.stopCheck(l, 'na'), '', '只說一次'); });
+  // Devin 提醒不擋執行，所以那次寫檔仍要讓舊驗收作廢（非 git 目錄沒有指紋可補抓）
+  const plain = fs.mkdtempSync(`${tmp}/plain-`);
+  fs.writeFileSync(`${tmp}/devin.conf`, 'order.default=devin\n');
+  G.updateLedger('dv', (l) => { l.pending.push({ id: 'v', kind: 'agent', status: 'terminal', cwd: plain, createdAt: Date.now(), verified: { rc: 0, at: Date.now(), fp: null } }); });
+  const said = execFileSync('node', [path.join(dir, '../delegate-guard.mjs')], { encoding: 'utf8', env: { ...process.env, DEGUARD_POLICY: `${tmp}/devin.conf` },
+    input: JSON.stringify({ session_id: 'dv', tool_name: 'Write', tool_input: { file_path: `${plain}/out.txt`, content: 'x' }, tool_use_id: 'w', cwd: plain }) });
+  assert.equal(G.readLedger('dv').pending[0].stale, true, `作廢（hook 輸出：${said}）`);
+  assert.equal(hook('stop.mjs', { session_id: 'sess-life' }), '', 'C、D 完工未重驗 → 不擋收尾');
+  const notes = fs.readdirSync(`${tmp}/deferred/sess-life`);
+  assert.equal(notes.length, 1);
+  assert.match(fs.readFileSync(`${tmp}/deferred/sess-life/${notes[0]}`, 'utf8'), /還沒重驗/, '提醒留給下一則訊息');
   assert.equal(hook('subagent-stop.mjs', { session_id: 'e1', agent_type: 'o-worker', agent_id: 'zz' }), '');
   assert.deepEqual(G.readLedger('e1').orphanStops, ['zz']);
   fs.writeFileSync(`${tmp}/off`, '');
