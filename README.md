@@ -74,6 +74,7 @@ A separate monitor process outlives the session that started the run. It leaves 
 ### Other components
 
 - `o delegate on|off|status` toggles delegate-guard, a set of hooks that suggest handing work to a worker. It only reminds; it does not block.
+- `/o-off` (delegate-guard plugin) turns dispatch off for the current Claude Code session only: `o-run` refuses to start, delegate-guard goes quiet, and every prompt carries a note telling Claude to do the work itself or use Sonnet or Haiku subagents. The note is an instruction, not a block, for any other non-Claude tool. Runs already in progress continue. `/o-off undo` restores dispatch.
 - `zen-gate` is a shared cooldown gate for the Zen free tier. After an abuse-related 403 it stops requests from this machine, then lets a single probe through once the cooldown ends.
 - `oc-probe` (optional) watches for changes in the opencode model list.
 - `wo-verify` runs the shell blocks in a task file's verification section and detects tampering with pinned checks.
@@ -145,6 +146,7 @@ o-run <repo> <工單目錄> [devin]
 ### 其他元件
 
 - `o delegate on|off|status`：開關 delegate-guard。它用 hook 建議把工作交給 worker，只提醒，不擋。
+- `/o-off`（delegate-guard 外掛）：只關閉當次 Claude Code session 的派工。`o-run` 拒絕啟動，delegate-guard 不再提醒，每則訊息都會附一行指示，要 Claude 自己做，或派 Sonnet、Haiku 子代理。對其他非 Claude 工具，這行只是指示，不是硬擋。已經在跑的工單會繼續。`/o-off undo` 恢復派工。
 - `zen-gate`：本機共用的 Zen 免費層冷卻閘。因濫用判定收到 403 後，這台機器會停止送請求；冷卻結束後先放一個探測。
 - `oc-probe`（選配）：偵測 opencode 模型清單的變化。
 - `wo-verify`：執行任務檔驗收章節裡的 shell 區塊，並偵測釘選的驗收有沒有被改。

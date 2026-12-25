@@ -238,7 +238,8 @@ resume_review() { # <模型> <提示>
   local new_id
   capture_list "$list_after" ${list_cmd[@]+"${list_cmd[@]}"} && [ "$list_before_ok" = 1 ] || return 1
   new_id="$(new_review_id)" || return 1
-  build_review_cmd "$1" "$2" "$new_id" || return 1
+  # 只是交結論：高推理檔會悶想到逾時、一字不出；12-26 拿 3 個這樣逾時的舊會話改用同系列低檔，36–148 秒都交件
+  build_review_cmd "${1/%swe-2-1-high/swe-2-1-low}" "$2" "$new_id" || return 1
   : > "$out"; : > "$log"
   run_review_attempt "$wrapup_timeout" ${review_cmd[@]+"${review_cmd[@]}"}
   [ "$run_rc" = 0 ]

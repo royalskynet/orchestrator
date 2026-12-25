@@ -190,8 +190,7 @@ fresh fallback A; rc="$(go)"
 okchk "devin fallback resumes" '[ "$rc" = 0 ] && merged && [ "$(cat "$tmp/calls" 2>/dev/null)" = 2 ] && [ "$(sed -n 1p "$tmp/models")" = swe-2-1-high ] && [ "$(sed -n 2p "$tmp/models")" = deepseek-v4-flash-high ] && [ -f "$tmp/saw-partial" ] && grep -qF "o-run：swe-2-1-high 沒額度，改由 deepseek-v4-flash-high 接手" "$tmp/t/o-run.log" && grep -qF "o-run：swe-2-1-high 沒額度，改由 deepseek-v4-flash-high 接手" "$tmp/out" && grep -qF "前一位執行人因額度用完中途停止，工作區已有部分成果。先看 git status 與 git diff，接著做完，不要重做或還原。" "$tmp/prompts"'
 fresh fallback A; rc="$(O_MODELS=swe-2-1-high go)"
 okchk "devin fallback off" '[ "$rc" = 6 ] && [ "$(cat "$tmp/calls" 2>/dev/null)" = 1 ] && ! grep -q deepseek-v4-flash-high "$tmp/models"'
-fresh falsepositive A; rc="$(go)"
-okchk "devin fallback no false positive" '[ "$rc" = 1 ] && [ "$(cat "$tmp/calls" 2>/dev/null)" = 2 ] && ! grep -q deepseek-v4-flash-high "$tmp/models"'
+fresh falsepositive A; rc="$(go)"; okchk "devin fallback no false positive" '[ "$rc" = 1 ] && [ "$(cat "$tmp/calls" 2>/dev/null)" = 2 ] && ! grep -q deepseek-v4-flash-high "$tmp/models"'
 fresh fallbackonce A; rc="$(go)"
 okchk "兩個 Devin 模型都沒額度：停下問使用者，不自己用 Luna 或 Claude" '[ "$rc" = 6 ] && grep -q "結束 rc=6 .*先問使用者" "$tmp/t/o-run.log" && [ "$(xargs < "$tmp/models")" = "swe-2-1-high deepseek-v4-flash-high" ]'
 printf '#!/bin/bash\nn=$(( $(cat "$FK/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$FK/calls"; echo "$*" > "$FK/claude.$n"; echo b$n | tr -d "$([ $n = 1 ] && echo b)" >> a.txt\n' > "$tmp/path/claude"; chmod +x "$tmp/path/claude"
@@ -201,8 +200,9 @@ fresh good A; rc="$(CLAUDE_CODE_SESSION_ID=yes O_MODELS=haiku gowin)"
 chk "Windows 也能由 Claude 接手" '[ "$rc" = 0 ] && merged && [ "$(sed -n "6,7p" "$tmp/wslargs" | xargs)" = "claude haiku" ]'
 fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=yes go)"
 okchk "同一個 session 同意過就直接接 Claude" '[ "$rc" = 0 ] && merged && [ "$(wc -l < "$tmp/models" | tr -d " ")" = 2 ] && grep -q -- "--model haiku" "$tmp/claude.3"'
-fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=no go)"
-okchk "別的 session 仍要先問" '[ "$rc" = 6 ] && [ "$(cat "$tmp/calls")" = 2 ]'
+mkdir -p "$HOME/.local/share/o/off"; touch "$HOME/.local/share/o/off/off1"; fresh good A; rc="$(CLAUDE_CODE_SESSION_ID=off1 go)"
+chk "/o-off 的 session 不能派工" '[ "$rc" = 2 ] && [ ! -e "$tmp/calls" ]'
+fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=no go)"; okchk "別的 session 仍要先問" '[ "$rc" = 6 ] && [ "$(cat "$tmp/calls")" = 2 ]'
 fresh good Q; rc="$(go)"; rc2="$(echo A > "$tmp/verdict"; go)"
 okchk "審查沒額度：不合併、先問；重跑接著審" '[ "$rc" = 6 ] && [ "$rc2" = 0 ] && merged && [ "$(grep -c x "$tmp/revs")" = 2 ] && [ "$(cat "$tmp/calls")" = 1 ]'
 fresh good A; rc="$(gowin)"

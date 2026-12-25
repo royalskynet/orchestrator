@@ -136,7 +136,7 @@ echo slow > "$tmp/mode"; DS_REVIEWER_TIMEOUT=2 review
 if [ "$rc" = 3 ] && [ "$(wc -l < "$tmp/models" | tr -d ' ')" = 1 ]; then pass 'timeout calls one model only'; else fail 'timeout calls one model only'; cat "$tmp/out"; fi
 
 echo badjson > "$tmp/mode"; mkrepo; reply_json "$(blocker f.txt 1 test d)"; review
-grep -qF 'VERDICT: REJECT' "$tmp/out" && grep -qF 'do not review again' "$tmp/called"; ok 'JSON 壞掉就請同一個會話重印，不丟掉退件'
+grep -qF 'VERDICT: REJECT' "$tmp/out" && grep -qF 'do not review again' "$tmp/called" && [ "$(tail -1 "$tmp/models")" = swe-2-1-low ]; ok 'JSON 壞掉就請同一個會話重印，不丟掉退件'
 rm -f "$tmp/mode"
 chkrev() { mkrepo; reply_json "[{\"path\":\"f.txt\",\"line\":1,\"harm\":\"H\",\"check\":\"$1\",\"proof\":{\"kind\":\"test\",\"detail\":\"d\"}}]"; O_RUN_REVIEW=1 review; grep -q '^BLOCK ' "$tmp/out"; }
 chkrev "grep -q 'NOPE 中' f.txt" && grep -qF CHECK "$tmp/out" && [ "$(eval "printf %s $(sed -n 's/^CHECK //p' "$tmp/out")")" = "grep -q 'NOPE 中' f.txt" ]; ok '重現得出來的退件附檢查'

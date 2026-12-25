@@ -4,7 +4,7 @@
 // fail-open：任何例外 exit 0。
 import fs from 'node:fs';
 import path from 'node:path';
-import { isOff, isMain, onPrompt, scoreTask, suggestText, goalFile, log, S6_HIT } from './lib.mjs';
+import { isOff, sessionOff, SESSION_OFF_TEXT, isMain, onPrompt, scoreTask, suggestText, goalFile, log, S6_HIT } from './lib.mjs';
 import { updateSess } from './ledger.mjs';
 
 // 信件（──── From: … ────）、Orca 事件與派工前言不是 owner 在打字；[Orca: …] 是附在 owner 訊息旁的區塊（以空行分段）
@@ -42,6 +42,10 @@ if (isMain(import.meta.url)) {
     updateSess(sid, (st) => ({ st: onPrompt(st, prompt) }));
     fs.mkdirSync(path.dirname(goalFile(sid)), { recursive: true });
     fs.writeFileSync(goalFile(sid), prompt);
+    if (sessionOff(sid)) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: SESSION_OFF_TEXT } }));
+      process.exit(0);
+    }
     if (isOff()) process.exit(0);
     const r = judgePrompt(prompt);
     updateSess(sid, (st) => ({ st: { ...st, s6: r.s6 } }));

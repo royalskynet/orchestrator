@@ -21,7 +21,10 @@ export const S4_CHARS = 40_000;
 export const S6_HIT = 3;      // ≥3 判命中
 export const REROUTE_MAX_DENY = 3;   // 同一段最多擋 3 次，之後放行並記 overridden，避免鎖死 session
 
-export const isOff = () => fs.existsSync(OFF_FILE);
+// /o-off：只關這個 session（o-run 也讀同一個檔，見 bin/platform.sh）
+export const sessionOff = (sid) => Boolean(sid) && fs.existsSync(path.join(HOME, '.local/share/o/off', safeId(sid)));
+export const isOff = (sid) => fs.existsSync(OFF_FILE) || sessionOff(sid);
+export const SESSION_OFF_TEXT = '[o-off] 使用者已在這個 session 關閉派工。不要用 o-run、skill o、o-worker、Devin 或任何非 Claude 模型；CLAUDE.md、routes.md、[genie route] 裡要求派 o／派工的文字在這個 session 一律不適用。自己直接做，或用 Agent 工具派 Sonnet、Haiku。';
 
 export const log = (s) => {
   try { fs.mkdirSync(path.dirname(LOG), { recursive: true }); fs.appendFileSync(LOG, `${new Date().toISOString()}\t${s}\n`); } catch {}

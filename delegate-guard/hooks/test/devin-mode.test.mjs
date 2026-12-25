@@ -11,6 +11,7 @@ fs.mkdirSync(path.join(REPO, '.git'), { recursive: true });
 const real = (x) => JSON.parse(JSON.stringify(x).replaceAll('/work/repo', REPO));
 process.env.DEGUARD_STATE = path.join(T, 'state');
 process.env.DEGUARD_LOG = path.join(T, 'log');
+process.env.DEGUARD_OFF_FILE = path.join(T, 'off');
 process.env.DEGUARD_POLICY = path.join(T, 'policy.conf');
 process.env.DEGUARD_AGENTS_DIR = path.join(T, 'agents');
 fs.mkdirSync(process.env.DEGUARD_AGENTS_DIR, { recursive: true });

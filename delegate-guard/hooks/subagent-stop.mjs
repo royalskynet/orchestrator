@@ -9,7 +9,7 @@ if (isMain(import.meta.url)) {
   setTimeout(() => process.exit(0), 2500).unref();
   try {
     const payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-    if (!isOff() && payload.agent_type === 'o-worker' && payload.agent_id) {
+    if (!isOff(payload.session_id) && payload.agent_type === 'o-worker' && payload.agent_id) {
       const sid = payload.session_id;
       updateLedger(sid, (l) => onSubagentStop(l, { agentId: payload.agent_id }));
       // worker 回來＝帳本沒有還在跑的派工 → 解除「已派未回」，恢復本段計數（issue #2）

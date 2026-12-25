@@ -34,7 +34,7 @@ if (isMain(import.meta.url)) {
   setTimeout(() => process.exit(0), 4500).unref();
   try {
     const payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-    if (isOff() || payload.agent_id || !payload.session_id) process.exit(0);
+    if (isOff(payload.session_id) || payload.agent_id || !payload.session_id) process.exit(0);
     const f = writeSessionGoal(payload);
     if (f) log(`session-goal\t${f}`);
   } catch (e) {

@@ -549,6 +549,17 @@ const hook = (file, payload) => execFileSync('node', [path.join(dir, '..', file)
   fs.writeFileSync(`${tmp}/off`, '');
   assert.equal(hook('delegate-guard.mjs', { session_id: 'e2', tool_name: 'Bash', tool_input: { command: 'npm test' } }), '', '/deguard off');
   fs.rmSync(`${tmp}/off`);
+  const realHome = process.env.HOME;
+  process.env.HOME = `${tmp}/home`;
+  const offDir = path.join(process.env.HOME, '.local/share/o/off');
+  fs.mkdirSync(offDir, { recursive: true });
+  fs.writeFileSync(path.join(offDir, 'soff'), '');
+  const deny = { tool_name: 'Agent', tool_input: { subagent_type: 'o-worker', prompt: 'x' } };
+  assert.notEqual(hook('delegate-guard.mjs', { session_id: 'son', ...deny }), '', '別的 session 照常提醒');
+  assert.equal(hook('delegate-guard.mjs', { session_id: 'soff', ...deny }), '', '/o-off 的 session 不提醒');
+  assert.match(hook('prompt.mjs', { session_id: 'soff', prompt: 'hi' }), /o-off.*Sonnet/s, '每則訊息重講');
+  assert.equal(hook('prompt.mjs', { session_id: 'son', prompt: 'hi' }), '');
+  process.env.HOME = realHome;
   const hj = JSON.parse(fs.readFileSync(path.join(dir, '../hooks.json'), 'utf8')).hooks;
   for (const [ev, file] of [['UserPromptSubmit', 'prompt.mjs'], ['PreToolUse', 'delegate-guard.mjs'], ['PostToolUse', 'post-tool.mjs'], ['PostToolUseFailure', 'post-tool.mjs'], ['SubagentStop', 'subagent-stop.mjs'], ['Stop', 'stop.mjs']]) {
     assert.ok(JSON.stringify(hj[ev] ?? '').includes(`hooks/${file}`), `hooks.json 缺 ${ev} → ${file}`);

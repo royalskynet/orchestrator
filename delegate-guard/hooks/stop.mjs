@@ -25,7 +25,7 @@ if (isMain(import.meta.url)) {
   setTimeout(() => process.exit(0), 4500).unref();
   try {
     const payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-    if (!isOff() && !payload.agent_id) {
+    if (!isOff(payload.session_id) && !payload.agent_id) {
       const reason = updateLedger(payload.session_id, (l) => stopCheck(l, payload.session_id));
       if (reason) {
         log(`stop-remind\t${reason.split('\n').length - 2} 筆`);

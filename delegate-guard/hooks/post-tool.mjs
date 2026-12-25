@@ -35,7 +35,7 @@ if (isMain(import.meta.url)) {
   setTimeout(() => process.exit(0), 2500).unref();
   try {
     const payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-    if (isOff() || payload.agent_id || !payload.tool_name) process.exit(0);
+    if (isOff(payload.session_id) || payload.agent_id || !payload.tool_name) process.exit(0);
     const action = handlePost(payload);
     if (action) log(`${action.kind}\t${action.via}\t${payload.tool_name}`);
     if (action?.kind === 'suggest' || action?.kind === 'dispatched') {

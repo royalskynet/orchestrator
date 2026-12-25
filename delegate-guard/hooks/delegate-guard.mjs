@@ -47,7 +47,7 @@ if (isMain(import.meta.url)) {
   setTimeout(() => process.exit(0), 4500).unref();
   try {
     const payload = JSON.parse(fs.readFileSync(0, 'utf8') || '{}');
-    if (isOff() || !payload.tool_name) process.exit(0);
+    if (isOff(payload.session_id) || !payload.tool_name) process.exit(0);
     const action = payload.agent_id ? devinSubagentDecision(payload) : handlePre(payload);
     if (action) log(`${action.kind}${action.cls ? `/${action.cls}` : ''}\t${action.via}\t${payload.tool_name}\t${String(payload.tool_input?.command ?? payload.tool_input?.file_path ?? payload.tool_input?.description ?? '').slice(0, 100).replace(/\s+/g, ' ')}`);
     const repeat = ['reroute', 'gate'].includes(action?.kind) && remindedRecently(payload, action);
