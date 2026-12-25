@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { WRITE_TOOLS, STATE_DIR, safeId, targetPath, isForbidden, stripClaudePath, selfReason, stripQuoted, stripComments, log, MECH_SEG, isReadOnly, isMechanical, isRunnerCmd } from './lib.mjs';
+import { O_RUN, WRITE_TOOLS, STATE_DIR, safeId, targetPath, isForbidden, stripClaudePath, selfReason, stripQuoted, stripComments, log, MECH_SEG, isReadOnly, isMechanical, isRunnerCmd } from './lib.mjs';
 import { withLock } from './ledger.mjs';
 import { phys, staysInside } from './worker-shell.mjs';
 import { maskJq, nestedScripts, redirectWords } from './nested-shell.mjs';
@@ -232,11 +232,11 @@ const DEGUARD_BOUNDARY = '（僅限即時上下文或碰憑證的小修；若被
 const TEXT = (what, cwd) => {
   if (what.startsWith('改檔')) {
     return '改動請派 o-run。\n' +
-      '先寫 ~/.local/share/o/tickets/<名稱>/ 的 SPEC.md 與 verify.sh，再用背景執行跑 /Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]。\n' +
+      `先寫 ~/.local/share/o/tickets/<名稱>/ 的 SPEC.md 與 verify.sh，再用背景執行跑 ${O_RUN} <repo> <工單目錄> [devin]。\n` +
       '不適合派就直接做，不必停下。';
   }
   const base = '改動請派 o-run。\n' +
-    '先寫 ~/.local/share/o/tickets/<名稱>/ 的 SPEC.md 與 verify.sh，再用背景執行跑 /Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]。\n' +
+    `先寫 ~/.local/share/o/tickets/<名稱>/ 的 SPEC.md 與 verify.sh，再用背景執行跑 ${O_RUN} <repo> <工單目錄> [devin]。\n` +
     '不適合派就直接做；Bash 加 # deguard:self <理由> 可不再提醒（被 auto mode 拒絕就停手回報）。' +
     (what.startsWith('用 Bash')
       ? `\n相對路徑照 session cwd（${cwd || '/'}）與指令內字面的 cd 解析；寫規劃區請用絕對路徑。`

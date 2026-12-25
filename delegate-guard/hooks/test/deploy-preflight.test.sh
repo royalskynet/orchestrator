@@ -2,7 +2,7 @@
 # deploy-preflight.sh 的最小回歸：正本 PASS、內容漂移 DIFF、行為失效 not ok。只改 mktemp 副本。
 set -u
 
-D="/Users/you/dev/orchestrator/delegate-guard"
+D="$(cd "$(dirname "$0")/../.." && pwd)"
 P="$D/scripts/deploy-preflight.sh"
 T="$(mktemp -d)" || exit 1
 trap 'rm -rf "$T"' EXIT
@@ -15,7 +15,7 @@ out="$(bash "$P" "$D" 2>&1)"; r=$?
 if [ "$r" = 0 ] && printf '%s\n' "$out" | grep -q '^PREFLIGHT PASS '; then
   ok "來源自己 PASS"
 else
-  no "來源自己應 PASS（rc=$r）"
+  no "來源自己應 PASS（rc=${r}）"
   printf '%s\n' "$out" | tail -8
 fi
 
@@ -25,7 +25,7 @@ out="$(bash "$P" "$T/c1" 2>&1)"; r=$?
 if [ "$r" = 1 ] && printf '%s\n' "$out" | grep -q '^DIFF hooks/post-tool.mjs'; then
   ok "內容漂移印 DIFF 並 exit 1"
 else
-  no "內容漂移沒印 DIFF 或 rc 不是 1（rc=$r）"
+  no "內容漂移沒印 DIFF 或 rc 不是 1（rc=${r}）"
 fi
 
 cp -R "$D" "$T/c2"
@@ -34,7 +34,7 @@ out="$(bash "$P" "$T/c2" 2>&1)"; r=$?
 if [ "$r" = 1 ] && printf '%s\n' "$out" | grep -q '^not ok - devin 模式擋下非規劃寫檔'; then
   ok "devinDecision 失效時第一項行為探針 not ok"
 else
-  no "devinDecision 失效沒被第一項探針抓到（rc=$r）"
+  no "devinDecision 失效沒被第一項探針抓到（rc=${r}）"
   printf '%s\n' "$out" | tail -8
 fi
 

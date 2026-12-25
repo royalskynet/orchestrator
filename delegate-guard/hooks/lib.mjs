@@ -10,6 +10,9 @@ export const OFF_FILE = process.env.DEGUARD_OFF_FILE || path.join(HOME, '.claude
 export const LOG = process.env.DEGUARD_LOG || path.join(HOME, '.claude/logs/delegate-guard.log');
 export const STATE_DIR = process.env.DEGUARD_STATE || path.join(HOME, '.claude/state/delegate-guard');
 export const PLUGIN_ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+// 外掛在 repo 內就用旁邊的 bin/o-run；裝在外掛快取時旁邊沒有 bin，退回 PATH 上的 o-run
+const REPO_O_RUN = path.resolve(PLUGIN_ROOT, '../bin/o-run');
+export const O_RUN = fs.existsSync(REPO_O_RUN) ? REPO_O_RUN : 'o-run';
 
 // 閾值（本機 60 transcript 校準，見 DESIGN-v0.2.md）
 export const S1_SUGGEST = 10;
@@ -295,7 +298,7 @@ export const onWorkerBack = (st) => (st.reroute?.pending ? { ...st, reroute: { .
 // —— 動作文字 ——
 export const suggestText = (why) => [
   `delegate-guard 建議派工（${why}）：剩下的機械工作派給 o-run 較省。`,
-  '可照抄：/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]（本 session 不再提示）',
+  `可照抄：${O_RUN} <repo> <工單目錄> [devin]（本 session 不再提示）`,
 ].join('\n');
 
 const noneText = (via, why) => `delegate-guard：這段已達改派線（${via}），但判定無法派——${why}。留在主 session 做，本段不再提示。`;
@@ -305,7 +308,7 @@ const ACCEPT_FORMAT = [
   '1. 建工單目錄 ~/.local/share/o/tickets/<名稱>/，在裡面寫 SPEC.md。',
   '2. 同目錄寫 verify.sh：放開工前會失敗、完工後會過的斷言；不可只有 echo／true／|| true。',
   '3. 用背景執行跑，下一行逐字照用（把 <repo> 與 <工單目錄> 換成實際值）：',
-  '/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]',
+  `${O_RUN} <repo> <工單目錄> [devin]`,
   '完工後主 session 要自己重跑 verify.sh，不採信執行器自述。',
 ];
 

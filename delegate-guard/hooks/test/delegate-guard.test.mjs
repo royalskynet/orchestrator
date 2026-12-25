@@ -256,7 +256,8 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
 {
   const t = L.suggestText('測試');
   assert.ok(t.split('\n').length <= 2, `提示文字超過 2 行（${t.split('\n').length}）`);
-  assert.match(t, /\/Users\/host\/dev\/orchestrator\/bin\/o-run <repo> <工單目錄> \[devin\]/, '缺 o-run 指令');
+  assert.ok(path.isAbsolute(L.O_RUN) && fs.existsSync(L.O_RUN), 'repo 內要指到真的 o-run');
+  assert.ok(t.includes(`${L.O_RUN} <repo> <工單目錄> [devin]`), '缺 o-run 指令');
   assert.doesNotMatch(t, /o-worker|派 ?o[（(]/, '仍含 o-worker／派 o');
 }
 // rerouteText：改用 o-run 三步派工，保留被擋動作、工作目錄、授權範圍與 deguard:self 出口
@@ -268,7 +269,7 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
   assert.match(t, /部分派/);
   assert.match(t, /~\/\.local\/share\/o\/tickets\/<名稱>\/，在裡面寫 SPEC\.md/);
   assert.match(t, /verify\.sh：放開工前會失敗、完工後會過的斷言；不可只有 echo／true／\|\| true/);
-  assert.ok(t.split('\n').includes('/Users/you/dev/orchestrator/bin/o-run <repo> <工單目錄> [devin]'), 'o-run 指令要逐字獨立一行');
+  assert.ok(t.split('\n').includes(`${L.O_RUN} <repo> <工單目錄> [devin]`), 'o-run 指令要逐字獨立一行');
   assert.match(t, /# deguard:self <理由>/);
   assert.doesNotMatch(t, /o-worker|Agent\(/, '改派提示仍含舊 o-worker／Agent 指引');
   assert.match(L.rerouteText({ ...base, cls: 'full' }), /全權派/);
