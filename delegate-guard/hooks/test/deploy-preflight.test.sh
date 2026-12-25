@@ -31,11 +31,20 @@ fi
 cp -R "$D" "$T/c2"
 node -e 'const fs=require("fs");const f=process.argv[1];let s=fs.readFileSync(f,"utf8");const k="export function devinDecision(";const i=s.indexOf(k);if(i<0)process.exit(3);const j=s.indexOf("{",s.indexOf(")",i));s=s.slice(0,j+1)+" return null;"+s.slice(j+1);fs.writeFileSync(f,s);' "$T/c2/hooks/devin-mode.mjs" || no "無法在副本停用 devinDecision"
 out="$(bash "$P" "$T/c2" 2>&1)"; r=$?
-if [ "$r" = 1 ] && printf '%s\n' "$out" | grep -q '^not ok - devin 模式擋下非規劃寫檔'; then
+if [ "$r" = 1 ] && printf '%s\n' "$out" | grep -q '^not ok - devin 模式提醒非規劃寫檔'; then
   ok "devinDecision 失效時第一項行為探針 not ok"
 else
   no "devinDecision 失效沒被第一項探針抓到（rc=${r}）"
   printf '%s\n' "$out" | tail -8
+fi
+
+cp -R "$D" "$T/c3"
+sed 's/additionalContext:/permissionDecision: "deny", additionalContext:/' "$D/hooks/delegate-guard.mjs" > "$T/c3/hooks/delegate-guard.mjs"
+out="$(bash "$P" "$T/c3" 2>&1)"; r=$?
+if [ "$r" = 1 ] && printf '%s\n' "$out" | grep -q '^not ok - devin 模式提醒非規劃寫檔.*實際 deny'; then
+  ok "hook 變回硬擋時探針 not ok"
+else
+  no "hook 變回硬擋沒被抓到（rc=${r}）"
 fi
 
 if [ "$rc" = 0 ]; then

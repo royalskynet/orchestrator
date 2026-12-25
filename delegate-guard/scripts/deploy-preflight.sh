@@ -97,24 +97,26 @@ probe() {
     DEGUARD_POLICY="$pd/policy.conf" \
     node "$LOADED_DIR/hooks/delegate-guard.mjs" 2>/dev/null)"
 
-  if [ "$expect" = "deny" ]; then
-    case "$out" in
-      *'"deny"'*) echo "ok - $name" ;;
-      *) echo "not ok - $name" ; probe_failed=1 ;;
-    esac
+  # hook 只提醒、不擋（owner 2026-12-25）：回 deny 一律算失敗
+  case "$out" in
+    *'"deny"'*) got=deny ;;
+    *'"additionalContext"'*) got=remind ;;
+    '') got=silent ;;
+    *) got=unknown ;;
+  esac
+  if [ "$got" = "$expect" ]; then
+    echo "ok - $name"
   else
-    case "$out" in
-      *'"deny"'*) echo "not ok - $name" ; probe_failed=1 ;;
-      *) echo "ok - $name" ;;
-    esac
+    echo "not ok - ${name}（預期 ${expect}，實際 ${got}）"
+    probe_failed=1
   fi
 }
 
-probe "devin 模式擋下非規劃寫檔" "preflight-write-src" "Write" '{"file_path":"/work/repo/src/a.js"}' "devin" "no" "deny"
-probe "task/SPEC.md 是規劃路徑" "preflight-write-spec" "Write" '{"file_path":"/work/repo/task/SPEC.md"}' "devin" "no" "allow"
-probe "唯讀 Bash 不攔" "preflight-bash-ls" "Bash" '{"command":"ls -la"}' "devin" "no" "allow"
-probe "off 檔真的關閉 hook" "preflight-off-write" "Write" '{"file_path":"/work/repo/src/a.js"}' "devin" "yes" "allow"
-probe "order.default=od 不啟用 devin 模式" "preflight-od-write" "Write" '{"file_path":"/work/repo/src/a.js"}' "od" "no" "allow"
+probe "devin 模式提醒非規劃寫檔" "preflight-write-src" "Write" '{"file_path":"/work/repo/src/a.js"}' "devin" "no" "remind"
+probe "task/SPEC.md 是規劃路徑" "preflight-write-spec" "Write" '{"file_path":"/work/repo/task/SPEC.md"}' "devin" "no" "silent"
+probe "唯讀 Bash 不提醒" "preflight-bash-ls" "Bash" '{"command":"ls -la"}' "devin" "no" "silent"
+probe "off 檔真的關閉 hook" "preflight-off-write" "Write" '{"file_path":"/work/repo/src/a.js"}' "devin" "yes" "silent"
+probe "order.default=od 不啟用 devin 模式" "preflight-od-write" "Write" '{"file_path":"/work/repo/src/a.js"}' "od" "no" "silent"
 
 version="$(node -e 'try{process.stdout.write(String(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).version||""))}catch(e){process.exit(1)}' "$LOADED_DIR/.claude-plugin/plugin.json" 2>/dev/null)"
 [ -n "$version" ] || version="unknown"
