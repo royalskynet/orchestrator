@@ -15,7 +15,7 @@
 
 | 類 | 條件 | 做法 |
 |---|---|---|
-| 無法派 | o 禁區（`~/.claude`、`.git/config`、launchd、憑證、LCT／CoinW）、`# deguard:self`、即時上下文 | 不擋，說一次原因 |
+| 無法派 | o 禁區（`~/.claude`、`.git/config`、launchd、憑證、`~/.config/o/private-words` 列的私有詞）、`# deguard:self`、即時上下文 | 不擋，說一次原因 |
 | 全權派 | S6 任務層命中，且訊號是 S3／S5 | 本段剩下的工作整包派，目標＝使用者原話（全文存 `goal-<sid>.md`） |
 | 部分派 | 其餘 | 只派同類批次，判斷留在主 session |
 

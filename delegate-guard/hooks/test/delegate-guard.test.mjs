@@ -12,6 +12,8 @@ process.env.DEGUARD_STATE = `${tmp}/state`;
 process.env.DEGUARD_LOG = `${tmp}/log`;
 process.env.DEGUARD_OFF_FILE = `${tmp}/off`;
 process.env.DEGUARD_POLICY = `${tmp}/no-policy.conf`;   // 隔離真實 policy.conf（本機 order.default=devin 會讓 devin 模式攔掉這裡的寫檔測試）
+process.env.DEGUARD_PRIVATE_WORDS = `${tmp}/private-words`;
+fs.writeFileSync(`${tmp}/private-words`, 'ACME\n');
 process.env.DEGUARD_DCQ_HOME = `${tmp}/dcq`;
 process.env.CLAUDE_DEFERRED_DIR = `${tmp}/deferred`;
 for (const d of ['pending', 'running', 'done', 'failed']) fs.mkdirSync(`${tmp}/dcq/${d}`, { recursive: true });
@@ -202,7 +204,7 @@ const bashN = (i) => ({ tool: 'Bash', input: { command: `make step${i}` }, cwd: 
 }
 // 無法派：說一次，不擋
 {
-  const st = seg('改 LCT 報表');
+  const st = seg('改 acme 報表');
   let r = onPreTool(st, { tool: 'Bash', input: { command: 'npm test' } });
   assert.equal(r.action.kind, 'note');
   assert.equal(preToolOutput(r.action).hookSpecificOutput.permissionDecision, undefined);

@@ -86,8 +86,15 @@ export function stripQuoted(command) {
     return q + body.replace(/[<>]/g, ' ') + q;
   });
 }
-// o 的禁區（o-worker.md：~/.claude/**、.git/config、launchd、憑證、LCT／CoinW 內部資料）→ 無法派
-const FORBIDDEN = /(?:~|\/Users\/[^/\s]+)\/\.claude\/|\.git\/config\b|\blaunchctl\b|LaunchAgents|\.creds\b|\b[A-Z_]*(?:TOKEN|API_KEY|SECRET)\b|\bLCT\b|\bCoinW\b/i;
+// o 的禁區（o-worker.md：~/.claude/**、.git/config、launchd、憑證、本機私有詞）→ 無法派
+// 私有詞（公司名等）一行一個，只放本機 ~/.config/o/private-words，不進 repo；沒有這個檔就不比對。
+const FORBIDDEN = /(?:~|\/Users\/[^/\s]+)\/\.claude\/|\.git\/config\b|\blaunchctl\b|LaunchAgents|\.creds\b|\b[A-Z_]*(?:TOKEN|API_KEY|SECRET)\b/i;
+const PRIVATE_WORDS = (() => {
+  let t = '';
+  try { t = fs.readFileSync(process.env.DEGUARD_PRIVATE_WORDS || path.join(HOME, '.config/o/private-words'), 'utf8'); } catch { return null; }
+  const w = t.split(/\r?\n/).map((s) => s.trim()).filter(Boolean).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return w.length ? new RegExp(`\\b(?:${w.join('|')})\\b`, 'i') : null;
+})();
 export const stripClaudePath = (s) => String(s ?? '').replace(/(?:~|\/Users\/[^/\s]+)\/\.claude\//g, '');
 const SELF_MARK = /#\s*deguard:self\b\s*(.*)$/m;
 const RUNNER = /(?:^|\/)scripts\/verify\.mjs\b/;
@@ -154,7 +161,7 @@ export const isDispatchedCmd = (command) => {
 export const isRunnerCmd = (command) => RUNNER.test(String(command ?? ''));
 export const selfReason = (command) => { const m = SELF_MARK.exec(String(command ?? '')); return m ? (m[1].trim() || '(未寫理由)') : null; };
 export const targetPath = (input) => String(input?.file_path ?? input?.notebook_path ?? '');
-export const isForbidden = (text) => FORBIDDEN.test(String(text ?? ''));
+export const isForbidden = (text) => FORBIDDEN.test(String(text ?? '')) || !!PRIVATE_WORDS?.test(String(text ?? ''));
 
 // S5：Bash 指令的硬關鍵字
 export function hardKeyword(command) {
@@ -196,7 +203,7 @@ export function classify({ via, tool, input, st }) {
   const p = targetPath(input);
   const fullTest = hardKeyword(cmd) === 'full-test';
   const scan = (x) => isForbidden(fullTest ? stripClaudePath(x) : x);
-  if (scan(cmd) || scan(p) || scan(st.prompt)) return { cls: 'none', why: 'o 禁區（~/.claude、.git/config、launchd、憑證、LCT／CoinW）' };
+  if (scan(cmd) || scan(p) || scan(st.prompt)) return { cls: 'none', why: 'o 禁區（~/.claude、.git/config、launchd、憑證、本機私有詞）' };
   const self = selfReason(cmd);
   if (self !== null) return { cls: 'none', why: `明示自做：${self}` };
   if (WRITE_TOOLS.has(tool) && st.read.includes(p) && !st.s6) return { cls: 'none', why: '即時上下文（本段已讀過這個檔、任務層沒命中）' };
