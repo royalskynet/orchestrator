@@ -29,21 +29,25 @@ o-run <repo> <工單目錄> [devin]
 流程、驗收、合併在 Git Bash 跑。worker 在 WSL2 的 bubblewrap 沙箱內跑，看不到家目錄也叫不動 Windows 程式。只能在 Windows 執行的測試要寫進 `verify.sh`，並在 `SPEC.md` 說明 worker 自己跑不了。
 
 ## 執行人
-只有 Devin。前一個模型沒額度時，自動換下一個接手：
+派工、驗收、審查都不碰 Codex 和 opencode。`o-run` 只會自動用 Devin 的這兩個模型，前一個沒額度才換下一個：
 1. `swe-2-1-high`（SWE 2.1，免費額度）
 2. `deepseek-v4-flash-high`（用 Devin 方案額度）
-3. `gpt-6-luna-high`（用 Devin 方案額度）
 
-後面幾次會接續同一個會話。審查也照這個順序，而且對 repo 唯讀。
+兩個都沒額度就停在 rc=6，成果保留。這時先問使用者「要不要改由 Claude 接手」：
+- 同意，或問不到人得自己決定：`O_MODELS=sonnet` 重跑同一條指令，小活用 `O_MODELS=haiku`。
+- 使用者明說不要 Claude：才用 `O_MODELS=gpt-6-luna-high` 重跑。不要自己選 Luna。
+
+同意的範圍是當次 session：用 Claude 跑過一次就記住，同一個 session 之後的工單 Devin 沒額度會直接接 Claude，不用再問；別的 session 要重新問。Devin 後面幾次會接續同一個會話；Claude 每次都是新會話，會重送完整工單。審查用同一組模型，而且對 repo 唯讀。Windows 的 Claude worker 在 WSL2 內跑，WSL 裡要裝 Claude Code。
 
 ## 結束碼
 | 結束碼 | 意義 |
 |---|---|
 | 0 | 已合併（或工單沒有差異，已收尾） |
-| 1 | 四次都沒過或空轉，或模型額度全用完（訊息會明說，等恢復後重跑），或合併前驗收沒過；worktree 保留 |
+| 1 | 四次都沒過或空轉，或合併前驗收沒過；worktree 保留 |
 | 2 | 用法或環境錯，或 `verify.sh` 本身寫壞（訊息會指出哪一行） |
 | 4 | 動工前驗收就過，代表 `verify.sh` 沒有鑑別力 |
 | 5 | 審查退件，而且有項目無法由機器重現，要 planner 核實 |
+| 6 | 模型沒額度，先問使用者由誰接手（見「執行人」） |
 
 輸出最後一行有結束碼與原因，歷次結果記在 `~/.local/share/o/runs.tsv`。被中斷（143）就用同一條指令重跑，會接著做。
 

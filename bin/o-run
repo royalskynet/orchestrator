@@ -35,9 +35,8 @@ work="$(mktemp -d)"; hint="$(mktemp -d)"
 copy="$work/verify.sh"; vout="$work/verify.out"; spec="$ticket/SPEC.md"
 cp "$ticket/verify.sh" "$copy"; [ ! -f "$ticket/review-checks.sh" ] || load_checks || exit 2
 reviewer="${O_REVIEWER:-$root/skills/o/scripts/reviewer.sh}"
-fallback_models="${O_DEVIN_FALLBACK:-deepseek-v4-flash-high gpt-6-luna-high}"
-[ "$fallback_models" != off ] || fallback_models=""; devin_model="swe-2-1-high"
-quota_re='^(Agent error|Error|error): .*(Reached free model rate|[Rr]ate limit|[Qq]uota (has been )?(exceeded|reached|exhausted)|[Uu]sage limit)'
+pick_models
+quota_re='^(Agent error|Error|error): .*(Reached free model rate|[Rr]ate limit|[Qq]uota (has been )?(exceeded|reached|exhausted)|[Uu]sage limit)|^You.ve hit your .*limit'
 w="$(wt_path)"; fresh=0
 if [ -z "$w" ]; then
   wt -C "$repo" switch -y --no-cd -c "$branch" >> "$log" 2>&1 || exit 2
@@ -90,7 +89,7 @@ run_exec() {
     rc=$?; worker_pid=""; tail -c +"$basepc" "$log" | tail -n 15 > "$work/said"
     if [ -n "$resume" ] && tail -c +"$basepc" "$log" | grep -q 'No sessions to continue'; then resume=""; continue; fi
     if [ "$rc" -ne 0 ] && tail -c +"$basepc" "$log" 2>/dev/null | grep -Eq "$quota_re"; then
-      old="$devin_model"; [ -n "$fallback_models" ] || die 1 "模型額度全用完，不是工單的問題；成果保留，等額度恢復用同一條指令重跑 $(grep -o 'reset in [^.]*' "$log" | tail -1)"
+      old="$devin_model"; [ -n "$fallback_models" ] || no_quota
       read -r devin_model fallback_models <<< "$fallback_models"
       echo "o-run：$old 沒額度，改由 $devin_model 接手" | tee -a "$log"
       prompt="$prompt"$'\n\n前一位執行人因額度用完中途停止，工作區已有部分成果。先看 git status 與 git diff，接著做完，不要重做或還原。'
@@ -116,7 +115,8 @@ review_once() {
   fi
   git -C "$repo" config "branch.$branch.oreviewed" true >> "$log" 2>&1 || die 1 "審查標記寫不進去"
   if [ ! -f "$ticket/reviewed" ] && ! touch "$ticket/reviewed" 2>>"$log"; then git -C "$repo" config --unset "branch.$branch.oreviewed" >> "$log" 2>&1; die 1 "審查標記寫不進去"; fi
-  lean_config; ( cd "$w" && exec env O_RUN_REVIEW=1 O_REVIEW_CONFIG="$work/devin.json" "$reviewer" "$w" --spec "$spec" --diff "git diff $default_branch...HEAD" ) < /dev/null > "$work/review.out" 2>&1 & held; cat "$work/review.out" >> "$log"
+  lean_config; ( cd "$w" && exec env O_RUN_REVIEW=1 O_MODELS="$models" O_REVIEW_CONFIG="$work/devin.json" "$reviewer" "$w" --spec "$spec" --diff "git diff $default_branch...HEAD" ) < /dev/null > "$work/review.out" 2>&1 & held; rrc=$?; cat "$work/review.out" >> "$log"
+  [ "$rrc" != 6 ] || { git -C "$repo" config --unset "branch.$branch.oreviewed"; rm -f "$ticket/reviewed"; no_quota; }  # 還沒審成，審查權還回去
   if grep -q 'VERDICT: REJECT' "$work/review.out"; then cat "$work/review.out"; adopt_checks || die 5 "審查退件"; resume=""; return 1; fi
   grep -q 'VERDICT: APPROVE' "$work/review.out" || { ok="已合併，但審查沒有裁決"; echo "警告：審查未產生裁決，繼續合併" >&2; }
 }

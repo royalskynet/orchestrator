@@ -49,13 +49,13 @@ prepare_win_worker() {
 }
 
 build_win_worker() {
-  local common
+  local common name="$exec_name"; ! is_claude || name=claude
   common="$(git -C "$w" rev-parse --git-common-dir 2>/dev/null)" || return 2
   case "$common" in
     /*|[A-Za-z]:*) ;;
     *) common="$(cd -P "$w/$common" 2>/dev/null && pwd)" || return 2 ;;
   esac
-  worker_cmd=(env MSYS_NO_PATHCONV=1 WSL_UTF8=1 wsl.exe -d "${O_WSL_DISTRO:-Debian}" -- bash "$(wslp "$root/bin/win/worker.sh")" "$exec_name" "$devin_model" "$(wslp "$w")" "$(wslp "$common")" "$(wslp "$xdir")" "$(wslp "$HOME")")
+  worker_cmd=(env MSYS_NO_PATHCONV=1 WSL_UTF8=1 wsl.exe -d "${O_WSL_DISTRO:-Debian}" -- bash "$(wslp "$root/bin/win/worker.sh")" "$name" "$devin_model" "$(wslp "$w")" "$(wslp "$common")" "$(wslp "$xdir")" "$(wslp "$HOME")")
 }
 
 # worker 專用設定：不匯入給主 session 的規則、skills、hooks（Devin 預設會匯入 ~/.claude），只留保護區 hook。
@@ -110,12 +110,30 @@ adopt_checks() {
   { echo "審查找到以下缺陷，每一項都已重現。修根因，不要只讓檢查通過："; grep '^BLOCK ' "$work/review.out"; tail -n 30 "$vout"; } > "$work/m" && mv "$work/m" "$vout"
 }
 
+# 使用者定的換手順序：Devin 兩個模型 → 問使用者 → Claude；明說不要 Claude 才用 Luna。
+# 同意的範圍是當次 session：用 O_MODELS=sonnet|haiku 跑過一次就記住，之後的工單 Devin 沒額度直接接 Claude。
+pick_models() {
+  local sid="${CLAUDE_CODE_SESSION_ID:-}" ok; ok="${HOME:-}/.local/share/o/claude-ok/$sid"
+  case "$sid:${O_MODELS:-}" in ?*:sonnet|?*:haiku) mkdir -p "${ok%/*}" && echo "$O_MODELS" > "$ok" ;; esac
+  models="${O_MODELS:-swe-2-1-high deepseek-v4-flash-high $([ -z "$sid" ] || cat "$ok" 2>/dev/null)}"
+  unset O_MODELS; read -r devin_model fallback_models <<< "$models"
+}
+is_claude() { [[ "$devin_model" =~ ^(sonnet|haiku)$ ]]; }
+no_quota() {
+  local ask="先問使用者要不要由 Claude 接手。同意，或問不到人得自己決定，都用 O_MODELS=sonnet（小活用 haiku）重跑同一條指令；使用者明說不要 Claude，才用 O_MODELS=gpt-6-luna-high"
+  [[ ! "$models" =~ sonnet|haiku ]] || ask="Claude 也沒額度，等恢復後用同一條指令重跑；要改用 O_MODELS=gpt-6-luna-high 得先問使用者"
+  die 6 "模型沒額度（${models}），成果保留。$ask $(grep -oE 'resets? (in )?[^.]*' "$log" | tail -1)"
+}
+
 build_worker_cmd() {
   local prompt="$1"
   worker_cmd=()
   if [ "$win" = 1 ]; then
     prepare_win_worker "$prompt" || return 2
     build_win_worker
+  elif is_claude; then
+    [ -z "$resume" ] || prompt="$base"$'\n\n'"$prompt"  # Claude 每次都是新會話
+    worker_cmd=(${sandbox[@]+"${sandbox[@]}"} bash "$root/skills/o/scripts/claude-run.sh" "$devin_model" "$prompt")
   else
     lean_config || return 2
     worker_cmd=(${sandbox[@]+"${sandbox[@]}"} devin --config "$work/devin.json" --permission-mode dangerous --respect-workspace-trust false --model "$devin_model" ${resume:+-c} -p "$prompt")

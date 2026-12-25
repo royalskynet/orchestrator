@@ -15,7 +15,7 @@ case "\$(cat "$tmp/mode" 2>/dev/null)" in
   slow) exec sleep 30 ;;
   badjson) if [ "\$1" = list ]; then [ -e "$tmp/called" ] && echo '[{"id":"s1"}]' || echo '[]'; exit 0; fi
     case "\$*" in *"-r s1 "*) ;; *) touch "$tmp/called"; printf '\`\`\`json\n{"commit":\n\`\`\`\n'; exit 0 ;; esac ;;
-  quota) [ "\$model" = gpt-6-luna-high ] || { echo 'Agent error: Reached free model rate limit.'; exit 1; } ;;
+  quota) [ "\$model" = "\$(cat "$tmp/has")" ] || { echo 'Agent error: Reached free model rate limit.'; exit 1; } ;;
 esac
 printf '%s\n' "\$last" > "$tmp/called"
 pwd -P > "$tmp/cwd"
@@ -128,8 +128,9 @@ echo '{}' > "$tmp/cfg/d.json"; rc=0; O_REVIEW_CONFIG="$tmp/cfg/d.json" O_RUN_REV
 [ "$rc" = 0 ] && grep -qF 'ONLY REVIEW ROUND' "$tmp/called" && grep -qF -- "--config $tmp/cfg/d.json " "$tmp/argv"; ok 'o-run review prompt says only round，且用隔離設定'
 
 review() { rm -f "$tmp/models"; rc=0; PATH="$tmp/bin:/usr/bin:/bin" bash "$reviewer" "$tmp/r" --diff 'git diff HEAD' >"$tmp/out" 2>&1 </dev/null || rc=$?; }
-mkrepo; reply_json '[]'; echo quota > "$tmp/mode"; review
-if [ "$rc" = 0 ] && [ "$(xargs < "$tmp/models")" = 'swe-2-1-high deepseek-v4-flash-high gpt-6-luna-high' ]; then pass 'quota moves to the next model'; else fail 'quota moves to the next model'; cat "$tmp/out"; fi
+mkrepo; reply_json '[]'; echo quota > "$tmp/mode"; echo deepseek-v4-flash-high > "$tmp/has"; review
+[ "$rc" = 0 ] && [ "$(xargs < "$tmp/models")" = 'swe-2-1-high deepseek-v4-flash-high' ]; ok 'quota moves to the next model'
+echo none > "$tmp/has"; review; [ "$rc" = 6 ] && [ "$(wc -l < "$tmp/models" | tr -d ' ')" = 2 ] && ! grep -q luna "$tmp/models"; ok '審查全沒額度回 6，不自己用 Luna'
 if [ ! -e "$tmp/r/hacked" ]; then pass 'reviewer cannot write the repo'; else fail 'reviewer cannot write the repo'; fi
 echo slow > "$tmp/mode"; DS_REVIEWER_TIMEOUT=2 review
 if [ "$rc" = 3 ] && [ "$(wc -l < "$tmp/models" | tr -d ' ')" = 1 ]; then pass 'timeout calls one model only'; else fail 'timeout calls one model only'; cat "$tmp/out"; fi

@@ -87,7 +87,7 @@ if [ -n "${DS_REVIEWER_MODEL:-}" ]; then
   models=("$DS_REVIEWER_MODEL")
   pinned=1
 else
-  models=("swe-2-1-high" "deepseek-v4-flash-high" "gpt-6-luna-high")
+  read -r -a models <<< "${O_MODELS:-swe-2-1-high deepseek-v4-flash-high}"
   pinned=0
 fi
 
@@ -96,6 +96,11 @@ review_cmd=()
 build_review_cmd() {
   local m="$1" prompt_text="${2:-$prompt}" resume_id="${3:-}" action="${4:-review}" os h profile rp cp d1 d2 d3 d tp ds devin_state
   local resume_args=() config_args=()
+  if [[ "$m" =~ ^(sonnet|haiku)$ ]]; then case "$action" in review)
+    [ -z "$resume_id" ] && build_review_cmd "$m" "" "" sandbox || return 1
+    [ "${#review_cmd[@]}" -gt 0 ] && d="" || d=ro
+    review_cmd+=(bash "$(dirname "$review_py")/claude-run.sh" "$m" "$prompt_text" $d); return ;;
+  esac; fi
   [ ! -s "${O_REVIEW_CONFIG:-}" ] || config_args=(--config "$O_REVIEW_CONFIG")
   [ -z "$resume_id" ] || resume_args=(-r "$resume_id")
   os="$(uname -s 2>/dev/null)"
@@ -268,7 +273,7 @@ for m in "${models[@]}"; do
   echo "REVIEW-ERROR: devin rc=${rc}（142=逾時）"
   exit 3
 done
-[ -n "$actual" ] || { echo "REVIEW-ERROR: 三個 devin 模型都沒額度或不可用（額度用完，rc=${last_rc}）"; exit 3; }
+[ -n "$actual" ] || { echo "REVIEW-ERROR: 模型都沒額度或不可用（${models[*]}，rc=${last_rc}）"; exit 6; }
 
 judge_cmd=(python3 -B "$review_py" judge --repo "$repo_real" --reply "$out")
 # 退件附的檢查是模型寫的指令，只在審查用的唯讀沙箱裡重跑；沒有沙箱的平台不跑

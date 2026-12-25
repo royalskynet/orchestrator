@@ -31,16 +31,18 @@ o-run <repo> <ticket-dir> [devin]
 
 - The ticket directory holds `SPEC.md` (the task) and `verify.sh` (a repeatable check that exits non-zero on failure).
 - Its name becomes the branch `o-<name>`. Each ticket gets its own worktree and logs to `<ticket-dir>/o-run.log`.
-- Model order is `swe-2-1-high` → `deepseek-v4-flash-high` → `gpt-6-luna-high`; the next one takes over only when the previous one is out of quota. Set `O_DEVIN_FALLBACK` to a space-separated list to change the fallbacks, or `off` to disable them.
+- Devin runs `swe-2-1-high`, then `deepseek-v4-flash-high` when the first is out of quota. When both are out, the run stops with exit code 6 and asks whether Claude should take over. Claude is the default answer: rerun with `O_MODELS=sonnet` (or `haiku`). That choice is remembered for the current Claude Code session, so later tickets in it switch to Claude without asking again. `O_MODELS=gpt-6-luna-high` (GPT through Devin) is only for when you explicitly decline Claude.
+- On Windows the Claude worker also runs inside WSL2 and needs Claude Code installed there (`curl -fsSL https://claude.ai/install.sh | bash`). It uses the Windows login with the refresh token removed. This path has not been run on a real Windows machine yet.
 - Do not append `; echo` or `| tail` to the command. That hides the real exit code.
 
 | Exit code | Meaning |
 |---|---|
 | 0 | Merged, or there was nothing to change |
-| 1 | Not merged: attempts used up, no change between attempts, all models out of quota, or the merge failed. The worktree is kept |
+| 1 | Not merged: attempts used up, no change between attempts, or the merge failed. The worktree is kept |
 | 2 | Usage or environment error, or `verify.sh` itself is broken |
 | 4 | Verification already passed before work started, so `verify.sh` proves nothing |
 | 5 | Review rejected, and at least one finding could not be reproduced by machine |
+| 6 | Both models are out of quota; you choose who takes over. The worktree is kept |
 | 143 | Interrupted; run the same command again to continue |
 
 The last output line always gives the exit code and the reason. Every result is appended to `~/.local/share/o/runs.tsv`.
@@ -66,7 +68,7 @@ A separate monitor process outlives the session that started the run. It leaves 
 ### Safety
 
 - The verdict uses the copied `verify.sh`; editing the original or the worker's copy does not affect it.
-- On macOS and Linux the worker and reviewer cannot access `$HOME/.claude/projects`, `$HOME/.creds` or `$HOME/.ssh`. On Linux, `O_SANDBOX_DENY` adds more paths for the worker (colon-separated). On Windows the worker runs inside WSL2 and sees nothing of the home directory except its own Devin login.
+- On macOS and Linux the worker and reviewer cannot access `$HOME/.claude/projects`, `$HOME/.creds` or `$HOME/.ssh`. On Linux, `O_SANDBOX_DENY` adds more paths for the worker (colon-separated). On Windows the worker runs inside WSL2 and sees nothing of the home directory except its own Devin or Claude login.
 - Do not send tickets that contain credentials, personal data or company secrets.
 
 ### Other components
@@ -100,16 +102,18 @@ o-run <repo> <工單目錄> [devin]
 
 - 工單目錄放兩個檔：`SPEC.md`（任務說明）和 `verify.sh`（可重跑、失敗會非零退出的驗收）。
 - 目錄名稱會成為分支 `o-<名稱>`。每張工單有自己的 worktree，日誌寫在 `<工單目錄>/o-run.log`。
-- 模型順序是 `swe-2-1-high` → `deepseek-v4-flash-high` → `gpt-6-luna-high`，前一個沒額度才換下一個。`O_DEVIN_FALLBACK` 可改備援清單（空白分隔），設 `off` 就不備援。
+- 先用 Devin 的 `swe-2-1-high`，沒額度就換 `deepseek-v4-flash-high`。兩個都沒額度就停在結束碼 6，問你要不要由 Claude 接手。預設答案就是 Claude：用 `O_MODELS=sonnet`（或 `haiku`）重跑。這個選擇在當次 Claude Code session 內有效，之後的工單會直接換到 Claude，不再問。只有你明說不要 Claude，才用 `O_MODELS=gpt-6-luna-high`（經 Devin 的 GPT）。
+- Windows 的 Claude worker 同樣在 WSL2 內跑，WSL 裡要先裝 Claude Code（`curl -fsSL https://claude.ai/install.sh | bash`）。它用 Windows 端的登入，但拿掉 refresh token。這條路還沒在真的 Windows 機器上跑過。
 - 指令後面不要接 `; echo` 或 `| tail`，會蓋掉真正的結束碼。
 
 | 結束碼 | 意義 |
 |---|---|
 | 0 | 已合併，或工單沒有差異 |
-| 1 | 沒合併：次數用完、結果沒變、模型額度全用完，或合併失敗。worktree 保留 |
+| 1 | 沒合併：次數用完、結果沒變，或合併失敗。worktree 保留 |
 | 2 | 用法或環境錯，或 `verify.sh` 本身寫壞 |
 | 4 | 動工前驗收就通過，代表 `verify.sh` 沒有鑑別力 |
 | 5 | 審查退件，而且至少有一項無法由機器重現 |
+| 6 | 兩個模型都沒額度，由你決定誰接手。worktree 保留 |
 | 143 | 被中斷；用同一條指令重跑就會接著做 |
 
 輸出最後一行一定有結束碼與原因。每次結果都記在 `~/.local/share/o/runs.tsv`。
@@ -135,7 +139,7 @@ o-run <repo> <工單目錄> [devin]
 ### 安全
 
 - 判定用的是複製出去的 `verify.sh`；改原檔或 worker 手上的副本都不影響結果。
-- 在 macOS 和 Linux 上，worker 和審查者都不能存取 `$HOME/.claude/projects`、`$HOME/.creds`、`$HOME/.ssh`。Linux 可用 `O_SANDBOX_DENY` 為 worker 加更多路徑（冒號分隔）。Windows 的 worker 在 WSL2 內跑，家目錄只看得到它自己的 Devin 登入檔。
+- 在 macOS 和 Linux 上，worker 和審查者都不能存取 `$HOME/.claude/projects`、`$HOME/.creds`、`$HOME/.ssh`。Linux 可用 `O_SANDBOX_DENY` 為 worker 加更多路徑（冒號分隔）。Windows 的 worker 在 WSL2 內跑，家目錄只看得到它自己的 Devin 或 Claude 登入檔。
 - 不要派含憑證、個資或公司機密的工單。
 
 ### 其他元件

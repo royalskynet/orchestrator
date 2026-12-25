@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# o-run 在 Windows 的執行人：在 WSL2 內用 bubblewrap 隔離後跑 devin。
-# 用法：worker.sh <devin|check> <model> <工作樹> <git 共用目錄> <交換目錄> <Windows 家目錄>（全是 /mnt/<碟>/… 路徑）
+# o-run 在 Windows 的執行人：在 WSL2 內用 bubblewrap 隔離後跑 devin 或 claude。
+# 用法：worker.sh <devin|claude|check> <model> <工作樹> <git 共用目錄> <交換目錄> <Windows 家目錄>（全是 /mnt/<碟>/… 路徑）
 # 沙箱只看得到：系統程式、工作樹（可寫）、git 目錄（唯讀）、該執行人自己的登入檔（唯讀）。
 # Windows 與 WSL 的家目錄都不掛載；/run/WSL 不掛載，所以叫不動 Windows 程式。
 # check：不跑模型，改在同一個沙箱裡跑 <交換目錄>/prompt 的 bash 內容，給測試用。
@@ -41,6 +41,15 @@ case "$name" in
       --ro-bind "$login" "$h/.local/share/devin/credentials.toml"
       --bind "$x/logs" "$h/.local/share/devin/cli/logs")
     cmd=(devin --process-model in-process --permission-mode dangerous --respect-workspace-trust false --model "$model" -p "$prompt") ;;
+  claude)
+    bin="$(readlink -f "$HOME/.local/bin/claude")"; login="$winhome/.claude/.credentials.json"
+    [ -x "$bin" ] || fail "WSL 缺 claude：在 WSL 跑 curl -fsSL https://claude.ai/install.sh | bash"
+    [ -f "$login" ] || fail "Windows 端的 Claude 未登入"
+    # 只給短效權杖：沙箱裡若換發 refreshToken，Windows 端會被登出
+    mkdir -m 700 "$priv/claude"
+    echo "{$(tr -d '\r\n' < "$login" | grep -oE '"claudeAiOauth" *: *\{[^}]*\}' | sed -E 's/"refreshToken" *: *"[^"]*"/"refreshToken":""/')}" > "$priv/claude/.credentials.json"
+    args+=(--unshare-user --uid 1000 --gid 1000 --ro-bind "$bin" "$h/bin/claude" --bind "$priv/claude" "$h/.claude")
+    cmd=(claude -p "$prompt" --model "$model" --setting-sources "" --strict-mcp-config --no-session-persistence --dangerously-skip-permissions) ;;
   check) cmd=(bash -c "$prompt") ;;
   *) exit 2 ;;
 esac

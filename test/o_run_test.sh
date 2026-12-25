@@ -72,54 +72,19 @@ case "$(cat "$FK/verdict")" in
   R) echo "VERDICT: REJECT"; echo "BLOCK a.txt:1 because" ;;
   C) printf 'VERDICT: REJECT\nBLOCK a.txt:1 because\nCHECK %s\n' "'grep -q 修好 a.txt'" ;;
   M) printf 'VERDICT: REJECT\nBLOCK a.txt:1 because\nCHECK false\nBLOCK a.txt:2 nocheck\n' ;;
+  Q) exit 6 ;;
   A) echo "VERDICT: APPROVE" ;;
 esac
 EOS
 chmod +x "$tmp/path/devin" "$tmp/rev"
 real_wt="$(command -v wt)"
 mkdir -p "$tmp/winpath" "$tmp/linuxpath" "$tmp/bsdpath"
-cat > "$tmp/path/uname" <<'EOS'
-#!/bin/bash
-echo Darwin
-EOS
-cat > "$tmp/winpath/uname" <<'EOS'
-#!/bin/bash
-echo MINGW64_NT-10.0
-EOS
-cat > "$tmp/linuxpath/uname" <<'EOS'
-#!/bin/bash
-echo Linux
-EOS
-cat > "$tmp/bsdpath/uname" <<'EOS'
-#!/bin/bash
-echo FreeBSD
-EOS
-cat > "$tmp/linuxpath/bwrap" <<'EOS'
-#!/bin/bash
-{
-  printf 'bwrap'
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --dev-bind) printf ' %s %s %s' "$1" "$2" "$3"; shift 3 ;;
-      --tmpfs|--unsetenv) printf ' %s %s' "$1" "$2"; shift 2 ;;
-      *) printf ' cmd=%s\n' "$1"; break ;;
-    esac
-  done
-} >> "$FK/bwrap-calls"
-exec "$@"
-EOS
-cat > "$tmp/winpath/cygpath" <<'EOS'
-#!/bin/bash
-if [ "$1" = -am ]; then
-  printf 'C:%s\n' "$2"
-else
-  printf '%s\n' "${2:-}"
-fi
-EOS
-cat > "$tmp/winpath/git-wt" <<'EOS'
-#!/bin/bash
-PATH="$REAL_PATH" exec "$REAL_WT" "$@"
-EOS
+for u in path:Darwin winpath:MINGW64_NT-10.0 linuxpath:Linux bsdpath:FreeBSD; do
+  printf '#!/bin/bash\necho %s\n' "${u#*:}" > "$tmp/${u%%:*}/uname"
+done
+printf '#!/bin/bash\nwhile [[ "$1" = --* ]]; do [ "$1" != --dev-bind ] || shift; shift 2; done\necho "cmd=$1" >> "$FK/bwrap-calls"\nexec "$@"\n' > "$tmp/linuxpath/bwrap"
+printf '#!/bin/bash\n[ "$1" != -am ] || printf C:; echo "${2:-}"\n' > "$tmp/winpath/cygpath"
+printf '#!/bin/bash\nPATH="$REAL_PATH" exec "$REAL_WT" "$@"\n' > "$tmp/winpath/git-wt"
 cat > "$tmp/winpath/wsl.exe" <<'EOS'
 #!/bin/bash
 printf '%s\n' "$@" > "$FK/wslargs"
@@ -149,11 +114,7 @@ exec "$@"
 EOS
 chmod +x "$tmp/path/uname" "$tmp/winpath/uname" "$tmp/winpath/cygpath" "$tmp/winpath/git-wt" "$tmp/winpath/wsl.exe" "$tmp/winpath/sandbox-exec" "$tmp/linuxpath/uname" "$tmp/linuxpath/bwrap" "$tmp/bsdpath/uname"
 if ! sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then
-  cat > "$tmp/path/sandbox-exec" <<'EOS'
-#!/bin/bash
-[ "$1" = -p ] && shift 2
-exec "$@"
-EOS
+  printf '#!/bin/bash\n[ "$1" = -p ] && shift 2\nexec "$@"\n' > "$tmp/path/sandbox-exec"
   chmod +x "$tmp/path/sandbox-exec"
 fi
 export PATH="$tmp/path:$PATH" O_REVIEWER="$tmp/rev"
@@ -227,12 +188,23 @@ fresh nolog A; rc="$(O_STALL_S=1 go)"
 chk "找不到日誌不判斷" '[ "$rc" = 0 ] && merged && [ "$(cat "$tmp/calls" 2>/dev/null)" = 1 ] && ! grep -qF "提早停止" "$tmp/t/o-run.log"'
 fresh fallback A; rc="$(go)"
 okchk "devin fallback resumes" '[ "$rc" = 0 ] && merged && [ "$(cat "$tmp/calls" 2>/dev/null)" = 2 ] && [ "$(sed -n 1p "$tmp/models")" = swe-2-1-high ] && [ "$(sed -n 2p "$tmp/models")" = deepseek-v4-flash-high ] && [ -f "$tmp/saw-partial" ] && grep -qF "o-run：swe-2-1-high 沒額度，改由 deepseek-v4-flash-high 接手" "$tmp/t/o-run.log" && grep -qF "o-run：swe-2-1-high 沒額度，改由 deepseek-v4-flash-high 接手" "$tmp/out" && grep -qF "前一位執行人因額度用完中途停止，工作區已有部分成果。先看 git status 與 git diff，接著做完，不要重做或還原。" "$tmp/prompts"'
-fresh fallback A; rc="$(O_DEVIN_FALLBACK=off go)"
-okchk "devin fallback off" '[ "$rc" = 1 ] && [ "$(cat "$tmp/calls" 2>/dev/null)" = 1 ] && ! grep -q deepseek-v4-flash-high "$tmp/models"'
+fresh fallback A; rc="$(O_MODELS=swe-2-1-high go)"
+okchk "devin fallback off" '[ "$rc" = 6 ] && [ "$(cat "$tmp/calls" 2>/dev/null)" = 1 ] && ! grep -q deepseek-v4-flash-high "$tmp/models"'
 fresh falsepositive A; rc="$(go)"
 okchk "devin fallback no false positive" '[ "$rc" = 1 ] && [ "$(cat "$tmp/calls" 2>/dev/null)" = 2 ] && ! grep -q deepseek-v4-flash-high "$tmp/models"'
 fresh fallbackonce A; rc="$(go)"
-okchk "devin 三段換手，全用完就停並明說" '[ "$rc" = 1 ] && grep -q "結束 rc=1 模型額度全用完" "$tmp/t/o-run.log" && [ "$(xargs < "$tmp/models")" = "swe-2-1-high deepseek-v4-flash-high gpt-6-luna-high" ] && [ "$(grep -c "沒額度，改由" "$tmp/t/o-run.log")" = 2 ]'
+okchk "兩個 Devin 模型都沒額度：停下問使用者，不自己用 Luna 或 Claude" '[ "$rc" = 6 ] && grep -q "結束 rc=6 .*先問使用者" "$tmp/t/o-run.log" && [ "$(xargs < "$tmp/models")" = "swe-2-1-high deepseek-v4-flash-high" ]'
+printf '#!/bin/bash\nn=$(( $(cat "$FK/calls" 2>/dev/null || echo 0) + 1 )); echo $n > "$FK/calls"; echo "$*" > "$FK/claude.$n"; echo b$n | tr -d "$([ $n = 1 ] && echo b)" >> a.txt\n' > "$tmp/path/claude"; chmod +x "$tmp/path/claude"
+fresh good A; rc="$(O_MODELS=sonnet go)"
+okchk "同意後由 Claude 接手，第二輪仍帶完整工單" '[ "$rc" = 0 ] && merged && [ ! -e "$tmp/models" ] && grep -q -- "--model sonnet" "$tmp/claude.2" && grep -q MARKER-SPEC "$tmp/claude.2" && grep -q VERIFY-NO "$tmp/claude.2"'
+fresh good A; rc="$(CLAUDE_CODE_SESSION_ID=yes O_MODELS=haiku gowin)"
+chk "Windows 也能由 Claude 接手" '[ "$rc" = 0 ] && merged && [ "$(sed -n "6,7p" "$tmp/wslargs" | xargs)" = "claude haiku" ]'
+fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=yes go)"
+okchk "同一個 session 同意過就直接接 Claude" '[ "$rc" = 0 ] && merged && [ "$(wc -l < "$tmp/models" | tr -d " ")" = 2 ] && grep -q -- "--model haiku" "$tmp/claude.3"'
+fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=no go)"
+okchk "別的 session 仍要先問" '[ "$rc" = 6 ] && [ "$(cat "$tmp/calls")" = 2 ]'
+fresh good Q; rc="$(go)"; rc2="$(echo A > "$tmp/verdict"; go)"
+okchk "審查沒額度：不合併、先問；重跑接著審" '[ "$rc" = 6 ] && [ "$rc2" = 0 ] && merged && [ "$(grep -c x "$tmp/revs")" = 2 ] && [ "$(cat "$tmp/calls")" = 1 ]'
 fresh good A; rc="$(gowin)"
 chk "Windows 成功合併且不用 sandbox-exec" '[ "$rc" = 0 ] && merged && [ ! -e "$tmp/sandbox-calls" ] && [ -f "$tmp/wslargs" ]'
 chk "Windows 傳入路徑使用 /mnt/c" '[ -z "$(sed -n "5p;8,11p" "$tmp/wslargs" | grep -v "^/mnt/c/")" ]'

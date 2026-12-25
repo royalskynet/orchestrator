@@ -99,7 +99,9 @@ def wake():
             except OSError:
                 continue
             with open(mine, encoding="utf-8") as f:
-                print(f.read() + "\n現在就讀這份 log 找原因並處理，不用先問使用者。", file=sys.stderr)
+                text = f.read()
+            todo = "照上面的規則問使用者並重跑，不要自己選 Luna。" if "問使用者" in text else "現在就讀這份 log 找原因並處理，不用先問使用者。"
+            print(text + "\n" + todo, file=sys.stderr)
             os.remove(mine)
             return 2
         if not busy and time.time() > grace:
