@@ -201,7 +201,7 @@ chk "Windows 也能由 Claude 接手" '[ "$rc" = 0 ] && merged && [ "$(sed -n "6
 fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=yes go)"
 okchk "同一個 session 同意過就直接接 Claude" '[ "$rc" = 0 ] && merged && [ "$(wc -l < "$tmp/models" | tr -d " ")" = 2 ] && grep -q -- "--model haiku" "$tmp/claude.3"'
 mkdir -p "$HOME/.local/share/o/off"; touch "$HOME/.local/share/o/off/off1"; fresh good A; rc="$(CLAUDE_CODE_SESSION_ID=off1 go)"
-chk "/o-off 的 session 不能派工" '[ "$rc" = 2 ] && [ ! -e "$tmp/calls" ]'
+chk "/o-off 不擋 o-run" '[ "$rc" = 0 ] && merged'
 fresh fallbackonce A; rc="$(CLAUDE_CODE_SESSION_ID=no go)"; okchk "別的 session 仍要先問" '[ "$rc" = 6 ] && [ "$(cat "$tmp/calls")" = 2 ]'
 fresh good Q; rc="$(go)"; rc2="$(echo A > "$tmp/verdict"; go)"
 okchk "審查沒額度：不合併、先問；重跑接著審" '[ "$rc" = 6 ] && [ "$rc2" = 0 ] && merged && [ "$(grep -c x "$tmp/revs")" = 2 ] && [ "$(cat "$tmp/calls")" = 1 ]'

@@ -558,7 +558,8 @@ const hook = (file, payload) => execFileSync('node', [path.join(dir, '..', file)
   const deny = { tool_name: 'Agent', tool_input: { subagent_type: 'o-worker', prompt: 'x' } };
   assert.notEqual(hook('delegate-guard.mjs', { session_id: 'son', ...deny }), '', '別的 session 照常提醒');
   assert.equal(hook('delegate-guard.mjs', { session_id: 'soff', ...deny }), '', '/o-off 的 session 不提醒');
-  assert.match(hook('prompt.mjs', { session_id: 'soff', prompt: 'hi' }), /o-off.*Sonnet/s, '每則訊息重講');
+  assert.match(hook('prompt.mjs', { session_id: 'soff', prompt: 'hi' }), /o-off.*不強制派工，也不禁止派工.*OpenBot CLI/s, '每則訊息重講');
+  assert.doesNotMatch(hook('prompt.mjs', { session_id: 'soff', prompt: 'hi' }), /不要用|只能/, '/o-off 是解除限制，不是禁令');
   assert.equal(hook('prompt.mjs', { session_id: 'son', prompt: 'hi' }), '');
   process.env.HOME = realHome;
   const hj = JSON.parse(fs.readFileSync(path.join(dir, '../hooks.json'), 'utf8')).hooks;

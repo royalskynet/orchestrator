@@ -71,10 +71,27 @@ A separate monitor process outlives the session that started the run. It leaves 
 - On macOS and Linux the worker and reviewer cannot access `$HOME/.claude/projects`, `$HOME/.creds` or `$HOME/.ssh`. On Linux, `O_SANDBOX_DENY` adds more paths for the worker (colon-separated). On Windows the worker runs inside WSL2 and sees nothing of the home directory except its own Devin or Claude login.
 - Do not send tickets that contain credentials, personal data or company secrets.
 
+### Lifting and restoring the dispatch rules (`/o-off`, `/o-on`)
+
+These two commands come with the delegate-guard plugin and are for Claude Code. They apply to the current session only.
+
+| Command | Effect |
+|---|---|
+| `/o-off` | Lifts the dispatch rules. Dispatching is neither required nor forbidden. |
+| `/o-on` | Restores the normal rules. |
+
+After `/o-off`:
+
+- Claude may do the work itself, use subagents, run `o-run`, or dispatch through any other agent CLI, such as OpenBot. `/o-off` does not block any tool or model.
+- delegate-guard stops suggesting dispatch. Instructions such as "always dispatch through `o`" no longer apply.
+- Every prompt carries a short note saying so, so it still holds after the context is compacted.
+- Rules about credentials, personal data and irreversible actions still apply.
+
+The setting survives `--resume`. `/clear` or a new session starts with the normal rules. Only the user turns it on or off; the model must not decide to. To silence delegate-guard in every session, use `o delegate off`.
+
 ### Other components
 
 - `o delegate on|off|status` toggles delegate-guard, a set of hooks that suggest handing work to a worker. It only reminds; it does not block.
-- `/o-off` (delegate-guard plugin) turns dispatch off for the current Claude Code session only: `o-run` refuses to start, delegate-guard goes quiet, and every prompt carries a note telling Claude to do the work itself or use Sonnet or Haiku subagents. The note is an instruction, not a block, for any other non-Claude tool. Runs already in progress continue. `/o-off undo` restores dispatch.
 - `zen-gate` is a shared cooldown gate for the Zen free tier. After an abuse-related 403 it stops requests from this machine, then lets a single probe through once the cooldown ends.
 - `oc-probe` (optional) watches for changes in the opencode model list.
 - `wo-verify` runs the shell blocks in a task file's verification section and detects tampering with pinned checks.
@@ -143,10 +160,27 @@ o-run <repo> <工單目錄> [devin]
 - 在 macOS 和 Linux 上，worker 和審查者都不能存取 `$HOME/.claude/projects`、`$HOME/.creds`、`$HOME/.ssh`。Linux 可用 `O_SANDBOX_DENY` 為 worker 加更多路徑（冒號分隔）。Windows 的 worker 在 WSL2 內跑，家目錄只看得到它自己的 Devin 或 Claude 登入檔。
 - 不要派含憑證、個資或公司機密的工單。
 
+### 解除與恢復派工規則（`/o-off`、`/o-on`）
+
+這兩個指令由 delegate-guard 外掛提供，用在 Claude Code，只影響當前 session。
+
+| 指令 | 作用 |
+|---|---|
+| `/o-off` | 解除派工限制：不強制派工，也不禁止派工。 |
+| `/o-on` | 恢復原本的派工規則。 |
+
+打了 `/o-off` 之後：
+
+- Claude 可以自己做、派子代理、跑 `o-run`，或用 OpenBot 等其他代理 CLI 派工。`/o-off` 不擋任何工具或模型。
+- delegate-guard 不再建議派工，「一定要派 `o`」這類指示不適用。
+- 每則訊息會附一行說明，壓縮上下文後仍有效。
+- 憑證、個資與不可逆操作的規則照舊。
+
+`--resume` 後仍有效；`/clear` 或新 session 會回到原本規則。只有使用者能切換，模型不可自行決定。要讓所有 session 的 delegate-guard 都安靜，用 `o delegate off`。
+
 ### 其他元件
 
 - `o delegate on|off|status`：開關 delegate-guard。它用 hook 建議把工作交給 worker，只提醒，不擋。
-- `/o-off`（delegate-guard 外掛）：只關閉當次 Claude Code session 的派工。`o-run` 拒絕啟動，delegate-guard 不再提醒，每則訊息都會附一行指示，要 Claude 自己做，或派 Sonnet、Haiku 子代理。對其他非 Claude 工具，這行只是指示，不是硬擋。已經在跑的工單會繼續。`/o-off undo` 恢復派工。
 - `zen-gate`：本機共用的 Zen 免費層冷卻閘。因濫用判定收到 403 後，這台機器會停止送請求；冷卻結束後先放一個探測。
 - `oc-probe`（選配）：偵測 opencode 模型清單的變化。
 - `wo-verify`：執行任務檔驗收章節裡的 shell 區塊，並偵測釘選的驗收有沒有被改。

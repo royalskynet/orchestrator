@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # o-run 的平台差異：Windows/WSL 啟停、進展偵測與本機憑證沙箱。
 # 由 bin/o-run 在決定 root 後 source；不直接執行。
-[ ! -e "${HOME:-}/.local/share/o/off/${CLAUDE_CODE_SESSION_ID:-none}" ] || { echo "o-run：使用者已用 /o-off 關閉這個 session 的派工。自己做，或用 Agent 派 Sonnet、Haiku" >&2; exit 2; }
 win=0
 case "$(uname -s 2>/dev/null)" in
   MINGW*|MSYS*) win=1; PATH="$root/bin/win:$PATH"; export PATH ;;
